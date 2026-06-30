@@ -335,8 +335,10 @@ check-libwallycore:
 	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_mnemonic.py
 	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_musig.py
 	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_musig_vectors.py
+	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_musig_interop.py
 	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_psbt.py
 	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_pbkdf2.py
+	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_satisfier_diff.py
 	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_script.py
 	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_scrypt.py
 	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_sign.py
