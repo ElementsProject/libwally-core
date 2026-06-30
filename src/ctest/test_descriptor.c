@@ -463,6 +463,20 @@ static const descriptor_test g_descriptor_cases[] = {
         "512053a1f6e454df1aa2776a2814a721372d6258050de330b3c6d10ee8f4e0dda343",
         "zd5eym6u", VARS_STD
     },{
+#ifndef BUILD_STANDARD_SECP
+        "descriptor - tr - musig (BIP-390 test vector)",
+        "tr(musig(02f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9,03dff1d77f2a671c5f36183726db2341be58feae1da2deced843240f7b502ba659,023590a94e768f8e1815c2f24b4d80a8e3149316c3518ce7b7ad338368d038ca66))",
+        WALLY_NETWORK_BITCOIN_MAINNET, 0, 0, 0, NULL, 0,
+        "512079e6c3e628c9bfbce91de6b7fb28e2aec7713d377cf260ab599dcbc40e542312",
+        "mwe7p32m", VARS_STD
+    },{
+        "descriptor - rawtr - ranged musig (BIP-390 test vector)",
+        "rawtr(musig(xpub6ERApfZwUNrhLCkDtcHTcxd75RbzS1ed54G1LkBUHQVHQKqhMkhgbmJbZRkrgZw4koxb5JaHWkY4ALHY2grBGRjaDMzQLcgJvLJuZZvRcEL,xpub68NZiKmJWnxxS6aaHmn81bvJeTESw724CRDs6HbuccFQN9Ku14VQrADWgqbhhTHBaohPX4CjNLf9fq9MYo6oDaPPLPxSb7gwQN3ih19Zm4Y)/0/*)",
+        WALLY_NETWORK_BITCOIN_MAINNET, 0, 0, 0, &g_child_num_1, 0,
+        "51205ca1102663025a83dd9b5dbc214762c5a6309af00d48167d2d6483808525a298",
+        "nq9ht6l8", VARS_STD
+    },{
+#endif /* ndef BUILD_STANDARD_SECP */
         "descriptor - tr - single leaf pk",
         "tr(x_only,pk(key_1))",
         WALLY_NETWORK_BITCOIN_MAINNET, 0, 0, 0, NULL, 0,
