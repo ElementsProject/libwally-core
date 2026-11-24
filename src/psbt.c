@@ -2487,6 +2487,8 @@ static int pull_psbt_input(struct wally_psbt *psbt,
             switch (field_type) {
             case PSBT_IN_NON_WITNESS_UTXO:
                 ret = pull_tx(cursor, max, tx_flags, &non_witness_utxo);
+                if (ret == WALLY_OK && !non_witness_utxo->num_inputs)
+                    ret = WALLY_EINVAL; /* Not a complete (serializable) tx */
                 break;
             case PSBT_IN_WITNESS_UTXO:
                 ret = pull_tx_output(cursor, max, is_pset, &result->witness_utxo);
