@@ -143,10 +143,10 @@ class DescriptorTests(unittest.TestCase):
             (args[0][0], M, 0, 0, 0, 0, 0, MS_ONLY, None,   script_len), # NULL output
             (args[0][0], M, 0, 0, 0, 0, 0, MS_ONLY, script, 0),          # Empty output
         ]
+        d = c_void_p()
         for args in bad_args:
             (descriptor, network, depth, idx, variant, multi_index,
                 child_num, flags, bytes_out, bytes_len) = args
-            d = c_void_p()
             ret = wally_descriptor_parse(miniscript, None, network, flags, d)
             if ret == WALLY_OK:
                 ret, written = wally_descriptor_to_script(d, depth, idx, variant,
@@ -155,6 +155,20 @@ class DescriptorTests(unittest.TestCase):
                 self.assertEqual(written, 0)
                 wally_descriptor_free(d)
             self.assertEqual(ret, WALLY_EINVAL)
+
+        # '#' is not allowed in substitution text
+        subst = wally_map_from_dict({'X': '[#'})
+        ret = wally_descriptor_parse('wsh(v:X)', subst, M, 0, d)
+        self.assertEqual(ret, WALLY_EINVAL)
+        self.assertEqual(WALLY_OK, wally_map_free(subst))
+
+        # Empty (NULL) substitution text must not be passed to memchr/memcpy
+        subst = pointer(wally_map())
+        self.assertEqual(WALLY_OK, wally_map_init_alloc(1, None, subst))
+        self.assertEqual(WALLY_OK, wally_map_add(subst, utf8('X'), 1, None, 0))
+        ret = wally_descriptor_parse('wsh(v:X)', subst, M, 0, d)
+        self.assertEqual(ret, WALLY_EINVAL)
+        self.assertEqual(WALLY_OK, wally_map_free(subst))
 
     def test_network(self):
         addrs_len = 64

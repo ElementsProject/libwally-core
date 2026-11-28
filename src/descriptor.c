@@ -614,7 +614,10 @@ static int canonicalize_impl(const char *descriptor,
                 const struct wally_map_item *item;
                 item = wally_map_get(vars_in, (unsigned char*)start, lookup_len);
                 lookup_len = item ? item->value_len : lookup_len;
-                wally_memcpy(out, item ? (char *)item->value : start, lookup_len);
+                if (item && item->value && memchr(item->value, '#', item->value_len))
+                    goto fail; /* Invalid substitution text */
+                if (lookup_len) /* Substitution text may be empty (NULL) */
+                    wally_memcpy(out, item ? (char *)item->value : start, lookup_len);
                 if (item && flags & WALLY_MINISCRIPT_POLICY_TEMPLATE) {
                     if (p[0] == '/' && p[1] == '*' && p[2] == '*') {
                         out += lookup_len;
@@ -628,14 +631,18 @@ static int canonicalize_impl(const char *descriptor,
         }
     }
 
-    if ((size_t)(out - *output) != required_len)
+    if ((size_t)(out - *output) != required_len) {
+        clear_and_free(*output, required_len + 1 + DESCRIPTOR_CHECKSUM_LENGTH + 1);
+        *output = NULL;
         return WALLY_ERROR; /* Should not happen! */
+    }
 
     *out++ = '#';
     out[DESCRIPTOR_CHECKSUM_LENGTH] = '\0';
     if (generate_checksum(*output, required_len, out) != WALLY_OK ||
         (*p == '#' && strcmp(p + 1, out))) {
         /* Invalid character in input or failed to match passed in checksum */
+fail:
         clear_and_free(*output, required_len + 1 + DESCRIPTOR_CHECKSUM_LENGTH + 1);
         *output = NULL;
         return WALLY_EINVAL;
@@ -3311,7 +3318,10 @@ static int analyze_miniscript(ms_ctx *ctx, const char *str, size_t str_len,
             if (i - offset != 0) {
                 if (!node->builtin && node->wrapper_str[0]) {
                     /* wrapper:value followed by checksum */
-                    str_len -= (DESCRIPTOR_CHECKSUM_LENGTH + 1);
+                    if (str_len < DESCRIPTOR_CHECKSUM_LENGTH + 1)
+                        ret = WALLY_ERROR; /* Should not happen! */
+                    else
+                        str_len -= (DESCRIPTOR_CHECKSUM_LENGTH + 1);
                     break;
                 }
                 ret = WALLY_EINVAL; /* Garbage before checksum */
