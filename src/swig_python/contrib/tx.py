@@ -49,9 +49,14 @@ class TxTests(unittest.TestCase):
         # Test invalid outputs
         satoshi, script = 10000, b'0000'
 
+        with self.assertRaises(ValueError):
+            tx_output_init(WALLY_SATOSHI_MAX + 1, script)
         # Create a valid output
         tx_output = tx_output_init(satoshi, script)
         self.assertEqual(tx_output_get_satoshi(tx_output), satoshi)
+        with self.assertRaises(ValueError):
+            tx_output_set_satoshi(tx_output, WALLY_SATOSHI_MAX + 1)
+        tx_output_set_satoshi(tx_output, WALLY_SATOSHI_MAX)
         self.assertEqual(tx_output_get_script_len(tx_output), len(script))
         self.assertEqual(tx_output_get_script(tx_output), script)
 

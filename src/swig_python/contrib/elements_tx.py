@@ -43,12 +43,15 @@ class ElementsTxTests(unittest.TestCase):
         tx_output = tx_elements_output_init(script, asset, ct_value)
         self.assertEqual(tx_output_get_script_len(tx_output), len(script))
         self.assertEqual(tx_output_get_script(tx_output), script)
+        tx_output_set_script(tx_output, script)
         self.assertEqual(tx_output_get_asset(tx_output), asset)
         self.assertEqual(tx_output_get_asset_len(tx_output), len(asset))
         tx_output_set_asset(tx_output, asset2)
         self.assertEqual(tx_output_get_asset(tx_output), asset2)
         self.assertEqual(tx_output_get_value_len(tx_output), len(ct_value))
         self.assertEqual(tx_output_get_value(tx_output), ct_value)
+        with self.assertRaises(ValueError):
+            tx_output_set_satoshi(tx_output, 0)
 
     def test_tx(self):
         if not is_elements_build():
