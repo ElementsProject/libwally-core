@@ -363,7 +363,9 @@ class PSBTTests(unittest.TestCase):
         if is_elements_build():
             dummy_nonce = bytearray(b'\x00' * WALLY_TX_ASSET_CT_NONCE_LEN)
             dummy_blind_asset = bytearray(b'\x0a' * ASSET_COMMITMENT_LEN)
-            dummy_blind_value = bytearray(b'\x08' * WALLY_TX_ASSET_CT_VALUE_UNBLIND_LEN)
+            # A value commitment is always 33 bytes; its prefix byte implies
+            # that length, so a shorter one is rejected
+            dummy_blind_value = bytearray(b'\x08' * WALLY_TX_ASSET_CT_VALUE_LEN)
             dummy_nonce = bytearray(b'\x02' * ASSET_COMMITMENT_LEN)
             dummy_asset = bytearray(b'\x00' * ASSET_TAG_LEN)
             dummy_nonce = bytearray(b'\x77' * ASSET_TAG_LEN)

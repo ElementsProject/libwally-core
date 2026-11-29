@@ -36,7 +36,9 @@ class ElementsTxTests(unittest.TestCase):
         if not is_elements_build():
             self.skipTest('Not applicable for non-elements builds')
         # Test outputs
-        satoshi, script, asset, asset2 = 10000, b'0000', b'0' * 33, b'1' * 33
+        # The asset is a confidential field: its prefix byte must imply its length
+        satoshi, script = 10000, b'0000'
+        asset, asset2 = b'\x0a' + b'0' * 32, b'\x0b' + b'0' * 32
 
         # Create a valid output
         ct_value = tx_confidential_value_from_satoshi(satoshi)
