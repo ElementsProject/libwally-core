@@ -679,7 +679,8 @@ static int pset_input_field_verify(uint32_t field_type,
     case PSET_IN_ISSUANCE_VALUE_COMMITMENT:
     case PSET_IN_ISSUANCE_INFLATION_KEYS_COMMITMENT:
         /* 33 byte commitments */
-        if (confidential_value_length_from_bytes(val) != WALLY_TX_ASSET_CT_LEN)
+        if (val_len != WALLY_TX_ASSET_CT_LEN ||
+            confidential_value_length_from_bytes(val) != WALLY_TX_ASSET_CT_LEN)
             return WALLY_EINVAL;
         break;
     case PSET_IN_ISSUANCE_VALUE_RANGEPROOF:
@@ -727,12 +728,14 @@ static int pset_output_field_verify(uint32_t field_type,
         break;
     case PSET_OUT_VALUE_COMMITMENT:
         len = confidential_value_length_from_bytes(val);
-        if (len != WALLY_TX_ASSET_CT_VALUE_LEN && len != WALLY_TX_ASSET_CT_VALUE_UNBLIND_LEN)
+        if (len != val_len ||
+            (len != WALLY_TX_ASSET_CT_VALUE_LEN && len != WALLY_TX_ASSET_CT_VALUE_UNBLIND_LEN))
             return WALLY_EINVAL;
         break;
     case PSET_OUT_ASSET_COMMITMENT:
         /* 33 byte commitments */
-        if (confidential_asset_length_from_bytes(val) != WALLY_TX_ASSET_CT_LEN)
+        if (val_len != WALLY_TX_ASSET_CT_LEN ||
+            confidential_asset_length_from_bytes(val) != WALLY_TX_ASSET_CT_LEN)
             return WALLY_EINVAL;
         break;
     case PSET_OUT_BLINDING_PUBKEY:
