@@ -208,14 +208,21 @@ static jobjectArray create_jstringArray(JNIEnv *jenv, char **p, size_t len) {
 /* Output string arrays are converted to native Java string arrays and returned */
 %typemap(in) (char** output, size_t num_outputs) {
     $2 = size_t_cast(jenv, $input);
-    if (!(*jenv)->ExceptionOccurred(jenv)) {
-        $1 = (void *) wally_malloc($2 * sizeof(char*));
+    if (!(*jenv)->ExceptionOccurred(jenv) && $2 > SIZE_MAX / sizeof(char*))
+        SWIG_JavaThrowException(jenv, SWIG_JavaIndexOutOfBoundsException, "Invalid output size");
+    if (!(*jenv)->ExceptionOccurred(jenv) && $2) {
+        $1 = (void *) wally_calloc($2 * sizeof(char*));
+        if (!$1)
+            SWIG_JavaThrowException(jenv, SWIG_JavaOutOfMemoryError, "Out of memory");
     }
 }
 %typemap(argout) (char** output, size_t num_outputs) {
+   if ($1 != NULL && !(*jenv)->ExceptionOccurred(jenv))
+       $result = create_jstringArray(jenv, $1, $2);
+}
+%typemap(freearg) (char** output, size_t num_outputs) {
    if ($1 != NULL) {
        size_t i;
-       $result = create_jstringArray(jenv, $1, $2);
        for (i = 0; i < $2; ++i)
            wally_free_string($1[i]);
        wally_free($1);
