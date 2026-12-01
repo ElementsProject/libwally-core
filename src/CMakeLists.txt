@@ -9,7 +9,6 @@ file(
     "ccan/ccan/crypto/ripemd160/*.[ch]"
     "ccan/ccan/endian/*.h"
     "ccan/ccan/str/hex/*.[ch]"
-    "ccan/ccan/tap/*.[ch]"
 )
 file(
     GLOB wallycore_srcs
