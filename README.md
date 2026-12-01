@@ -125,6 +125,36 @@ $ ./configure --enable-debug --enable-export-all --enable-swig-python --enable-s
 Set `CC=clang` to use clang for building instead of gcc, when both are
 installed.
 
+### Building with CMake
+
+CMake builds the C library and its tests. The language bindings, the Android
+and WebAssembly helpers and the amalgamation are autotools-only.
+
+```
+# Initialise the libsecp sources as above, then
+$ cmake -B build -S . -DWALLYCORE_ENABLE_TESTS:BOOL=TRUE
+$ cmake --build build
+$ cd build && ctest
+```
+
+The options take the place of the configure options above:
+
+- `-DWALLYCORE_ENABLE_TESTS` for `make check` (default: FALSE).
+- `-DWALLYCORE_BUILD_ELEMENTS` for `--enable-elements` (default: TRUE).
+- `-DWALLYCORE_MINIMAL` for `--enable-minimal` (default: FALSE). This also
+  gives libsecp its smaller precomputed tables; pass
+  `-DSECP256K1_ECMULT_WINDOW_SIZE` or `-DSECP256K1_ECMULT_GEN_KB` to choose
+  other sizes.
+- `-DWALLYCORE_ENABLE_COVERAGE`, `-DWALLYCORE_ENABLE_ADDRESS_SANITIZER`,
+  `-DWALLYCORE_ENABLE_UB_SANITIZER`, `-DWALLYCORE_ENABLE_FUZZING`,
+  `-DWALLYCORE_ENABLE_MBED_TLS`, `-DWALLYCORE_ENABLE_PSA_CRYPTO` for their
+  `--enable-` equivalents (default: FALSE).
+- `-DBUILD_SHARED_LIBS` for a shared library (default: FALSE).
+- `-DWALLYCORE_INSTALL` to enable the install target (default: FALSE).
+
+Use `CMAKE_TOOLCHAIN_FILE` to cross-compile, including to targets without an
+operating system.
+
 ### Python
 
 For non-development use, you can install wally from PyPI with `pip` as follows:
