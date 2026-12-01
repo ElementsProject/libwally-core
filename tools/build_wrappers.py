@@ -404,7 +404,7 @@ def gen_wasm_package(funcs, all_funcs):
     # Output arrays
     # map of C type -> (JS type, TypeScript return type)
     typemap_output_arrays = {
-        'char**': ('T.String', 'string'),
+        'char**': ('T.StringArray', 'string[]'),
         'unsigned char*': ('T.Bytes', 'Buffer'),
         'uint32_t*': ('T.Uint32Array', 'Uint32Array'),
     }

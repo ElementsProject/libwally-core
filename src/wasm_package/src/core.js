@@ -40,6 +40,26 @@ types.String = {
 }
 const _wally_free_string = Module.cwrap('wally_free_string', 'number', ['number'])
 
+// An array of UTF-8 null-terminated strings allocated by us and filled by the callee.
+types.StringArray = {
+    malloc_sized: n => {
+        const ptr = Module._malloc(n * 4) // wasm32 pointers are 4 bytes
+        if (ptr) Module.HEAPU32.fill(0, ptr / 4, ptr / 4 + n)
+        return ptr
+    },
+
+    read_ptr_sized: (ptr, n) => Array.from(
+        { length: n }, (_, i) => Module.UTF8ToString(Module.getValue(ptr + i * 4, '*'))),
+
+    // Frees every string (assuming the call didn't fail)
+    free_ptr: (ptr, n) => {
+        if (!ptr) return
+        for (let i = 0; i < n; ++i)
+            _wally_free_string(Module.getValue(ptr + i * 4, '*'))
+        Module._free(ptr)
+    },
+}
+
 // Array of integers. Used for byte buffers and 32/64 bits numbers.
 // Passed to C as two arguments, the pointer and the array length.
 // Represented in JS as the IntArrayType, which is a Uint{8,32,64}Array.
@@ -145,7 +165,7 @@ types.DestPtrSized = (type, size_source) => ({
         return {
             args: [dest_ptr, array_size],
             return: _ => type.read_ptr_sized(dest_ptr, array_size),
-            cleanup: _ => type.free_ptr(dest_ptr),
+            cleanup: _ => type.free_ptr(dest_ptr, array_size),
         }
     }
 })

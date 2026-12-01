@@ -94,6 +94,7 @@ tags
 wallycore.html
 wallycore.js
 wallycore.wasm
+a.wasm
 
 # Windows
 *.obj
