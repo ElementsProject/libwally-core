@@ -452,8 +452,8 @@ WALLY_CORE_API int wally_descriptor_to_address(
  * :param child_num: The BIP32 child number to derive, or zero for static descriptors.
  * :param flags: For future use. Must be 0.
  * :param output: Destination for the resulting addresses.
- * :param num_outputs: The number of items in ``output``. Addresses will be
- *|    generated into this array starting from child_num, incrementing by 1.
+ * :param num_outputs: The non-zero number of items in ``output``. Addresses will
+ *|    be generated into this array starting from child_num, incrementing by 1.
  *|    The addresses returned should be freed using `wally_free_string`.
  */
 WALLY_CORE_API int wally_descriptor_to_addresses(

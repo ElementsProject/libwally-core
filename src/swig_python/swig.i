@@ -223,22 +223,38 @@ static void destroy_words(PyObject *obj) { (void)obj; }
 
 /* Output string arrays are converted to a native python string list and returned */
 %typemap(in) (char** output, size_t num_outputs) {
-    if (!size_t_cast($input, &$2)) {
+    if (!size_t_cast($input, &$2) || $2 > SIZE_MAX / sizeof(char*)) {
         PyErr_SetString(PyExc_OverflowError, "Invalid output size");
         SWIG_fail;
     }
-    $1 = (void *) wally_malloc($2 * sizeof(char*));
+    $1 = $2 ? (void *) wally_calloc($2 * sizeof(char*)) : NULL;
+    if ($2 && !$1) {
+        PyErr_SetString(PyExc_MemoryError, "Out of memory");
+        SWIG_fail;
+    }
 }
 %typemap(argout) (char** output, size_t num_outputs) {
    if ($1 != NULL) {
        size_t i;
+       PyObject *lst = PyList_New($2);
+       if (!lst) SWIG_fail;
        Py_DecRef($result);
-       $result = PyList_New($2);
+       $result = lst;
        for (i = 0; i < $2; i++) {
            PyObject *s = PyUnicode_FromString($1[i]);
+           if (!s) {
+               Py_DecRef($result);
+               $result = NULL;
+               SWIG_fail;
+           }
            PyList_SetItem($result, i, s);
-           wally_free_string($1[i]);
        }
+   }
+}
+%typemap(freearg) (char** output, size_t num_outputs) {
+   if ($1 != NULL) {
+       size_t i;
+       for (i = 0; i < $2; i++) wally_free_string($1[i]);
        wally_free($1);
    }
 }
