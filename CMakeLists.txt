@@ -58,6 +58,11 @@ set(SECP256K1_BUILD_EXHAUSTIVE_TESTS OFF)
 set(SECP256K1_BUILD_CTIME_TESTS OFF)
 set(SECP256K1_BUILD_EXAMPLES OFF)
 set(SECP256K1_INSTALL ${WALLYCORE_INSTALL})
+if(WALLYCORE_MINIMAL)
+    # secp declares these as cache strings, so a normal set() would be overridden; -D still wins
+    set(SECP256K1_ECMULT_WINDOW_SIZE 8 CACHE STRING "")
+    set(SECP256K1_ECMULT_GEN_KB 2 CACHE STRING "")
+endif()
 add_subdirectory(./src/secp256k1/)
 
 add_subdirectory(./src)
