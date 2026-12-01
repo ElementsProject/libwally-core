@@ -89,7 +89,6 @@ static int is_matching_txid(const struct wally_tx *tx,
     ret = wally_tx_get_txid(tx, src_txid, sizeof(src_txid));
     if (ret == WALLY_OK && memcmp(src_txid, txid, txid_len))
         ret = WALLY_EINVAL; /* Txid doesn't match */
-    wally_clear(src_txid, sizeof(src_txid));
     return ret;
 }
 
