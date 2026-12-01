@@ -71,6 +71,9 @@ WALLY_INTERNAL_API int keypair_xonly_pub(secp256k1_xonly_pubkey *xpubkey, const 
 WALLY_INTERNAL_API int keypair_sec(unsigned char *output, const secp256k1_keypair *keypair);
 WALLY_INTERNAL_API int keypair_xonly_tweak_add(secp256k1_keypair *keypair, const unsigned char *tweak);
 
+WALLY_INTERNAL_API bool ecdsa_post_verify(const secp256k1_context *ctx, const unsigned char *msg32,
+                                          const unsigned char *priv_key, const unsigned char *sig);
+
 #define PUBKEY_COMPRESSED   SECP256K1_EC_COMPRESSED
 #define PUBKEY_UNCOMPRESSED SECP256K1_EC_UNCOMPRESSED
 

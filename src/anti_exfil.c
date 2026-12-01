@@ -71,7 +71,7 @@ WALLY_CORE_API int wally_ae_sig_from_bytes(
 {
     secp256k1_ecdsa_signature sig_secp;
     const secp256k1_context *ctx = secp_ctx();
-    bool ok;
+    int ret = WALLY_OK;
 
     if (!priv_key || priv_key_len != EC_PRIVATE_KEY_LEN ||
         !bytes || bytes_len != EC_MESSAGE_HASH_LEN ||
@@ -83,11 +83,16 @@ WALLY_CORE_API int wally_ae_sig_from_bytes(
     if (!ctx)
         return WALLY_ENOMEM;
 
-    ok = secp256k1_anti_exfil_sign(ctx, &sig_secp, bytes, priv_key, entropy) &&
-         secp256k1_ecdsa_signature_serialize_compact(ctx, bytes_out, &sig_secp);
+    if (!secp256k1_anti_exfil_sign(ctx, &sig_secp, bytes, priv_key, entropy) ||
+        !secp256k1_ecdsa_signature_serialize_compact(ctx, bytes_out, &sig_secp))
+        ret = WALLY_EINVAL;
+    else if (!ecdsa_post_verify(ctx, bytes, priv_key, bytes_out))
+        ret = WALLY_ERROR; /* Don't return sigs that fail to verify */
 
     wally_clear(&sig_secp, sizeof(sig_secp));
-    return ok ? WALLY_OK : WALLY_EINVAL;
+    if (ret != WALLY_OK)
+        wally_clear(bytes_out, len);
+    return ret;
 }
 
 WALLY_CORE_API int wally_ae_verify(
