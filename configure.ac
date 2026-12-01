@@ -497,6 +497,14 @@ if test "x$secp256k1_tests" = "xyes"; then
     secp256k1_test_opt="--enable-tests"
 fi
 
+# spelled out rather than left empty: secp warns "you should use --build" per empty arg
+secp_window_opt="--with-ecmult-window=15"
+secp_gen_kb_opt="--with-ecmult-gen-kb=86"
+if test "x$minimal" = "xyes"; then
+    secp_window_opt="--with-ecmult-window=8"
+    secp_gen_kb_opt="--with-ecmult-gen-kb=2"
+fi
+
 if test x"$cross_compiling" = "xyes"; then
     # For cross compiling we assume the users host O/S Java install is not
     # usable and that they have provided suitable FLAGS/LDFLAGS
@@ -511,7 +519,7 @@ export LD
 export LDFLAGS
 
 AM_COND_IF([LINK_SYSTEM_SECP256K1], [], [
-	AX_SUBDIRS_CONFIGURE([src/secp256k1], [[--disable-shared], [--enable-static], [--with-pic], [--enable-experimental], [--enable-module-ecdh], [--enable-module-recovery], [--enable-module-extrakeys], [--enable-module-schnorrsig], [--enable-module-generator], [--enable-module-rangeproof], [--enable-module-surjectionproof], [--enable-module-whitelist], [--enable-module-ecdsa-s2c], [$secp256k1_test_opt], [--enable-exhaustive-tests=no], [--enable-benchmark=no], [--disable-dependency-tracking], [$secp_asm]])
+	AX_SUBDIRS_CONFIGURE([src/secp256k1], [[--disable-shared], [--enable-static], [--with-pic], [--enable-experimental], [--enable-module-ecdh], [--enable-module-recovery], [--enable-module-extrakeys], [--enable-module-schnorrsig], [--enable-module-generator], [--enable-module-rangeproof], [--enable-module-surjectionproof], [--enable-module-whitelist], [--enable-module-ecdsa-s2c], [$secp256k1_test_opt], [$secp_window_opt], [$secp_gen_kb_opt], [--enable-exhaustive-tests=no], [--enable-benchmark=no], [--disable-dependency-tracking], [$secp_asm]])
 ])
 
 AC_OUTPUT
