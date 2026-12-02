@@ -3902,6 +3902,48 @@ static const struct address_test {
     }
 };
 
+/* Check a descriptor is internally consistent after parsing */
+static bool check_parsed_descriptor(const struct wally_descriptor *descriptor)
+{
+    uint32_t num_keys, features, key_features;
+    bool have_xonly, is_taproot;
+    int ret;
+
+    ret = wally_descriptor_get_num_keys(descriptor, &num_keys);
+    if (!check_ret("get_num_keys", ret, WALLY_OK))
+        return false;
+
+    if (num_keys) {
+        /* The presence of x-only keys must match descriptor
+         * taproot-ness and vice-versa */
+        ret = wally_descriptor_get_features(descriptor, &features);
+        if (!check_ret("get_features", ret, WALLY_OK))
+            return false;
+
+        have_xonly = (features & WALLY_MS_IS_X_ONLY) != 0;
+        is_taproot = (features & (WALLY_MS_IS_TAPROOT|WALLY_MS_IS_TAPSCRIPT)) != 0;
+        if (have_xonly != is_taproot) {
+            /* Inconsistent - should not happen! */
+            check_ret("xonly vs taproot", WALLY_ERROR, WALLY_OK);
+            return false;
+        }
+
+        /* Every keys x-only-ness must match the descriptor x-only-ness */
+        for (size_t i = 0; i < num_keys; ++i) {
+            ret = wally_descriptor_get_key_features(descriptor, i, & key_features);
+            if (!check_ret("get_key_features", ret, WALLY_OK))
+                return false;
+            if (have_xonly != ((key_features & WALLY_MS_IS_X_ONLY) != 0)) {
+                /* Inconsistent - should not happen! */
+                check_ret("xonly vs key", WALLY_ERROR, WALLY_OK);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+
 static bool check_descriptor_to_script(const descriptor_test* test)
 {
     struct wally_descriptor *descriptor;
@@ -3930,6 +3972,8 @@ static bool check_descriptor_to_script(const descriptor_test* test)
         if (expected_ret != WALLY_OK)
             return true;
     }
+    if (!check_parsed_descriptor(descriptor))
+        return false;
 
     /* Test script generation */
     upper_limit = default_script_len;
@@ -4086,6 +4130,9 @@ static bool check_descriptor_to_address(const struct address_test *test)
             return true;
     }
 
+    if (!check_parsed_descriptor(descriptor))
+        return false;
+
     ret = wally_descriptor_to_addresses(descriptor, test->variant,
                                         test->multi_index, test->child_num,
                                         flags, addresses, test->num_addresses);
@@ -4134,6 +4181,9 @@ static bool check_taproot_descriptor(const taproot_descriptor_test* tr_test)
             return false;
         if (expected_ret != WALLY_OK)
             continue;
+
+        if (!check_parsed_descriptor(descriptor))
+            return false;
 
         /* The internal key is always key index 0 */
         ret = wally_descriptor_derive_bip32_key_alloc(descriptor, 0,
@@ -4494,7 +4544,9 @@ static bool check_sanity(void)
         if (!check_ret("allow insane", ret, WALLY_OK)) {
             printf("[%s] allow insane failed!\n", cases[i].descriptor);
             tests_ok = false;
-        }
+        } else if (!check_parsed_descriptor(descriptor))
+            tests_ok = false;
+
         wally_descriptor_free(descriptor);
     }
     return tests_ok;
