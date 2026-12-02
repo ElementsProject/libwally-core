@@ -35,11 +35,46 @@ target_include_directories(
 target_link_libraries(wallycore PUBLIC secp256k1)
 # Resolve symbols at load time: resolving lazily bound symbols on their
 # first call saves the vector registers, which may hold secrets, to the stack
+include(CheckCCompilerFlag)
+include(CheckCSourceCompiles)
 include(CheckLinkerFlag)
 check_linker_flag(C "-Wl,-z,now" WALLYCORE_HAVE_LINK_Z_NOW)
 if(WALLYCORE_HAVE_LINK_Z_NOW)
     target_link_options(wallycore PRIVATE -Wl,-z,now)
 endif()
+
+# Non-debug builds: Optimise and harden if the toolchain supports it
+check_c_compiler_flag("-fstack-protector-strong" WALLYCORE_HAVE_STACK_PROTECTOR)
+if(WALLYCORE_HAVE_STACK_PROTECTOR)
+    target_compile_options(wallycore PRIVATE $<$<NOT:$<CONFIG:Debug>>:-fstack-protector-strong>)
+endif()
+# Some toolchains pre-define _FORTIFY_SOURCE, sometimes at a higher level
+set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+check_c_source_compiles(
+    "#if !defined(_FORTIFY_SOURCE)\n#error \"_FORTIFY_SOURCE is not predefined\"\n#endif\nint main(void) { return 0; }"
+    WALLYCORE_HAVE_FORTIFY_SOURCE
+)
+set(CMAKE_TRY_COMPILE_TARGET_TYPE EXECUTABLE)
+if(NOT WALLYCORE_HAVE_FORTIFY_SOURCE)
+    check_c_compiler_flag("-D_FORTIFY_SOURCE=2" WALLYCORE_HAVE_FORTIFY_SOURCE_FLAG)
+    if(WALLYCORE_HAVE_FORTIFY_SOURCE_FLAG)
+        target_compile_options(wallycore PRIVATE $<$<NOT:$<CONFIG:Debug>>:-D_FORTIFY_SOURCE=2>)
+    endif()
+endif()
+# Complete the full RELRO started by -Wl,-z,now above
+check_linker_flag(C "-Wl,-z,relro" WALLYCORE_HAVE_LINK_Z_RELRO)
+if(WALLYCORE_HAVE_LINK_Z_RELRO)
+    target_link_options(wallycore PRIVATE $<$<NOT:$<CONFIG:Debug>>:-Wl,-z,relro>)
+endif()
+
+# The public headers export the wally API when building the library, and
+# internal.h hides everything else unless every symbol is exported
+if(WALLYCORE_EXPORT_ALL)
+    target_compile_definitions(wallycore PRIVATE WALLY_EXPORT_ALL=1)
+else()
+    set_target_properties(wallycore PROPERTIES C_VISIBILITY_PRESET hidden)
+endif()
+target_compile_definitions(wallycore PRIVATE WALLY_CORE_BUILD=1)
 
 if(WALLYCORE_BUILD_ELEMENTS)
     target_compile_definitions(wallycore PRIVATE BUILD_ELEMENTS)
@@ -54,9 +89,9 @@ if(WALLYCORE_ENABLE_PSA_CRYPTO)
     target_link_libraries(wallycore PUBLIC ${WALLYCORE_PSA_CRYPTO_LIB})
 endif()
 
-if(WALLYCORE_ENABLE_COVERAGE AND CMAKE_BUILD_TYPE STREQUAL "Debug")
-    target_compile_options(wallycore PRIVATE --coverage)
-    target_link_options(wallycore PUBLIC --coverage)
+if(WALLYCORE_ENABLE_COVERAGE)
+    target_compile_options(wallycore PRIVATE "$<$<CONFIG:Debug>:--coverage>")
+    target_link_options(wallycore PUBLIC "$<$<CONFIG:Debug>:--coverage>")
 endif()
 
 if(NOT WALLYCORE_INSTALL)

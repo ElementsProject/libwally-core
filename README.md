@@ -141,6 +141,7 @@ The options take the place of the configure options above:
 
 - `-DWALLYCORE_ENABLE_TESTS` for `make check` (default: FALSE).
 - `-DWALLYCORE_BUILD_ELEMENTS` for `--enable-elements` (default: TRUE).
+- `-DWALLYCORE_EXPORT_ALL` for `--enable-export-all` (default: FALSE).
 - `-DWALLYCORE_MINIMAL` for `--enable-minimal` (default: FALSE). This also
   gives libsecp its smaller precomputed tables; pass
   `-DSECP256K1_ECMULT_WINDOW_SIZE` or `-DSECP256K1_ECMULT_GEN_KB` to choose
