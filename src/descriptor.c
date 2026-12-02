@@ -3726,7 +3726,6 @@ int wally_descriptor_parse(const char *miniscript,
 {
     const struct addr_ver_t *addr_ver = addr_ver_from_network(network);
     size_t num_substitutions;
-    uint32_t kind = KIND_MINISCRIPT | (flags & WALLY_MINISCRIPT_ONLY ? 0 : KIND_DESCRIPTOR);
     uint32_t max_depth = flags >> WALLY_MINISCRIPT_DEPTH_SHIFT;
     ms_ctx *ctx;
     int ret;
@@ -3748,6 +3747,9 @@ int wally_descriptor_parse(const char *miniscript,
         (flags & WALLY_MINISCRIPT_ALLOW_NON_SANE))
         return WALLY_EINVAL; /* Disallow insane policies */
 
+    if (flags & WALLY_MINISCRIPT_TAPSCRIPT)
+        flags |= WALLY_MINISCRIPT_ONLY; /* Implied */
+
     /* Allocate a context to hold the canonicalized/parsed expression */
     if (!(*output = wally_calloc(sizeof(ms_ctx))))
         return WALLY_ENOMEM;
@@ -3766,7 +3768,7 @@ int wally_descriptor_parse(const char *miniscript,
     if (ret == WALLY_OK) {
         ctx->src_len = strlen(ctx->src);
         ctx->features = WALLY_MS_IS_DESCRIPTOR; /* Un-set if miniscript found */
-        if ((flags & WALLY_MINISCRIPT_ONLY) && (flags & WALLY_MINISCRIPT_TAPSCRIPT))
+        if (flags & WALLY_MINISCRIPT_TAPSCRIPT)
             ctx->features |= WALLY_MS_IS_TAPSCRIPT; /* Apply tapscript rules */
         if (flags & WALLY_MINISCRIPT_AS_ELEMENTS) {
             ctx->features |= WALLY_MS_IS_ELEMENTS; /* Treat as an elements descriptor */
@@ -3776,9 +3778,12 @@ int wally_descriptor_parse(const char *miniscript,
             max_depth = 195; /* [ct] + [tr] + 128 max tree depth + 64 script */
         if (get_max_depth(ctx->src, ctx->src_len) > max_depth)
             ret = WALLY_EINVAL;
-        else
-            ret = analyze_miniscript(ctx, ctx->src, ctx->src_len, kind,
+        else {
+            uint32_t kind = (flags & WALLY_MINISCRIPT_ONLY ? 0 : KIND_DESCRIPTOR);
+            ret = analyze_miniscript(ctx, ctx->src, ctx->src_len,
+                                     KIND_MINISCRIPT | kind,
                                      flags, NULL, NULL, &ctx->top_node);
+        }
         if (ret == WALLY_OK && is_wrong_network(ctx, ctx->addr_ver))
             ret = WALLY_EINVAL; /* Bitcoin/Elements expression/network mismatch */
         if (ret == WALLY_OK)
