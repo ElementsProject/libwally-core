@@ -92,6 +92,26 @@ test('Use of all the various data types for arguments and return values', t => {
         const try_scrypt = size => wally.scrypt(Buffer.from("password"), Buffer.from("NaCl"), 1024, 8, 16, size)
         assert.equal(try_scrypt(32).toString('hex'), 'fdbabe1c9d3472007856e7190d01e9fe7c6ad7cbc8237830e77376634b373162')
         assert.equal(try_scrypt(64).toString('hex'), 'fdbabe1c9d3472007856e7190d01e9fe7c6ad7cbc8237830e77376634b3731622eaf30d92e22a3886ff109279d9830dac727afb94a83ee6d8360cbdfa2cc0640')
+        // 2**32 + 32 wraps to a valid length of 32 in wasm32. It must be rejected, since
+        // the result would be read using the unwrapped length, i.e. past the output buffer.
+        for (const bad of [2**32 + 32, 2**32, -32, 1.5, NaN, 'x', null])
+            assert.throws(_ => try_scrypt(bad), e => e instanceof wally.WallyError)
+        assert.equal(try_scrypt(32).length, 32)
+    })
+
+    test('string array output with a user-specified length', () => {
+        const desc = wally.descriptor_parse('wpkh(02f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9)', null, wally.WALLY_NETWORK_BITCOIN_MAINNET, 0)
+        const addrs = wally.descriptor_to_addresses(desc, 0, 0, 0, 0, 3)
+        assert.equal(addrs.length, 3)
+        assert.equal(addrs[0], wally.descriptor_to_address(desc, 0, 0, 0, 0))
+        // An oversized count would overflow the wasm32 malloc arg and size_t, corrupting
+        // the whole module instance; it must be rejected before any allocation happens.
+        for (const bad of [2**30, 2**30 + 1, 2**32 + 1, -1, 0, 1.5, NaN, 'x', null])
+            assert.throws(_ => wally.descriptor_to_addresses(desc, 0, 0, 0, 0, bad),
+                e => e instanceof wally.WallyError && /malloc_sized/.test(e.message))
+        // The module must still work after the rejected sizes above
+        assert.equal(wally.descriptor_to_addresses(desc, 0, 0, 0, 0, 1).length, 1)
+        wally.descriptor_free(desc)
     })
 })
 
