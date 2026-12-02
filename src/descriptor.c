@@ -3278,7 +3278,8 @@ static int analyze_miniscript(ms_ctx *ctx, const char *str, size_t str_len,
                      * without an el prefix, e.g. wpkh() as elwpkh() */
                     ctx->features |= WALLY_MS_IS_ELEMENTS;
                 }
-                if (node->kind == KIND_DESCRIPTOR_TR)
+                if (node->kind == KIND_DESCRIPTOR_TR ||
+                    node->kind == KIND_DESCRIPTOR_RAW_TR)
                     ctx->features |= WALLY_MS_IS_TAPROOT;
                 offset = i + 1;
                 child_offset = offset;
