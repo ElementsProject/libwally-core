@@ -1404,6 +1404,13 @@ static const descriptor_test g_descriptor_cases[] = {
         "20b71aa79cab0ae2d83b82d44cbdc23f5dcca3797e8ba622c4e45a8f7dce28ba0eac",
         "", VARS_STD
     }, {
+        /* WALLY_MINISCRIPT_TAPSCRIPT implies WALLY_MINISCRIPT_ONLY */
+        "miniscript - pk_k tapscript x-only (MINISCRIPT_TAPSCRIPT only)",
+        "c:pk_k(x_only)",
+        WALLY_NETWORK_NONE, 0, 0, 0, NULL, WALLY_MINISCRIPT_TAPSCRIPT,
+        "20b71aa79cab0ae2d83b82d44cbdc23f5dcca3797e8ba622c4e45a8f7dce28ba0eac",
+        "", VARS_STD
+    }, {
         "miniscript - taproot raw pubkey",
         "c:pk_k(daed4f2be3a8bf278e70132fb0beb7522f570e144bf615c07e996d443dee8729)",
         WALLY_NETWORK_NONE, 0, 0, 0, NULL, WALLY_MINISCRIPT_ONLY | WALLY_MINISCRIPT_TAPSCRIPT,
@@ -1433,9 +1440,32 @@ static const descriptor_test g_descriptor_cases[] = {
         "multi_a(1,key_local,key_remote)",
         WALLY_NETWORK_NONE, 0, 0, 0, NULL, WALLY_MINISCRIPT_ONLY, NULL, "", VARS_STD
     }, {
-        "miniscript errchk - multi tapscript",
+        "miniscript errchk - multi as tapscript",
         "multi(1,key_local,key_remote)",
         WALLY_NETWORK_NONE, 0, 0, 0, NULL, WALLY_MINISCRIPT_ONLY | WALLY_MINISCRIPT_TAPSCRIPT, NULL, "", VARS_STD
+    }, {
+        "miniscript errchk - wpkh as tapscript",
+        "wpkh(key_1)",
+        WALLY_NETWORK_NONE, 0, 0, 0, NULL, WALLY_MINISCRIPT_TAPSCRIPT, NULL, "", VARS_STD
+    }, {
+        "miniscript errchk - combo as tapscript",
+        "combo(key_1)",
+        WALLY_NETWORK_NONE, 0, 0, 0, NULL, WALLY_MINISCRIPT_TAPSCRIPT, NULL, "", VARS_STD
+    }, {
+        "miniscript errchk - wsh as tapscript",
+        "wsh(c:pk_k(key_1))",
+        WALLY_NETWORK_NONE, 0, 0, 0, NULL, WALLY_MINISCRIPT_TAPSCRIPT, NULL, "", VARS_STD
+    }, {
+        "miniscript errchk - sh as tapscript",
+        "sh(v:pk(key_1))",
+        WALLY_NETWORK_NONE, 0, 0, 0, NULL, WALLY_MINISCRIPT_TAPSCRIPT, NULL, "", VARS_STD
+    }, {
+        "miniscript - pk as tapscript",
+        "pk(key_1)",
+        WALLY_NETWORK_NONE, 0, 0, 0, NULL, WALLY_MINISCRIPT_TAPSCRIPT,
+        /* [x-only] CHECKSIG */
+        "208bc7431d9285a064b0328b6333f3a20b86664437b6de8f4e26e6bbdee258f048ac",
+        "", VARS_STD
     }, {
         "miniscript - pkh x-only tapscript",
         "pkh(x_only)",
@@ -1832,7 +1862,7 @@ static const descriptor_test g_descriptor_cases[] = {
         "pk(uncompresseduncompressed)",
         WALLY_NETWORK_BITCOIN_MAINNET, 0, 0, 0, NULL, 0, NULL, "", VARS_STD
     },{
-        "descriptor - pk - x-only child",
+        "descriptor - pk - x-only child, non tapscript context",
         "pk(x_only)",
         WALLY_NETWORK_BITCOIN_MAINNET, 0, 0, 0, NULL, 0, NULL, "", VARS_STD
     },{
