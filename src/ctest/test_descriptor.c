@@ -3453,6 +3453,13 @@ static const struct address_test {
         0, 0, 0,
         ADDR("bcrt1pkud2089tpt3dswuz63xtms3lthx2x7t73wnz938yt28hmn3ghg8qvxhwkz")
     }, {
+        /* rawtr() is not tweaked, so (unlike tr()) it needs no el prefix */
+        "address - rawtr (x-only) - liquidv1",
+        "rawtr(x_only)",
+        WALLY_NETWORK_LIQUID,
+        0, 0, 0,
+        ADDR("ex1pkud2089tpt3dswuz63xtms3lthx2x7t73wnz938yt28hmn3ghg8q2cqje3")
+    }, {
         "address list - rawtr (0-4)",
         "rawtr([59d1f3b0/86'/1'/0']tpubDC2Q4xK4XH72Gow34bNSZpx7uPcg1gfu6hPACSSieETYzpWgywMLmi2Yz9STA2Nrif3Yav7jvkzSj8q3nDKjjQrEfRYckUj5jsadYCdCw1C/0/*)#2k4we0vv",
         WALLY_NETWORK_BITCOIN_REGTEST,

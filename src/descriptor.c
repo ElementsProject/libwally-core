@@ -350,7 +350,10 @@ static bool is_wrong_network(const ms_ctx *ctx,
         return false;
     if (!addr_ver->blech32[0])
         return is_elements;
-    return (ctx->features & WALLY_MS_IS_TAPROOT) && !is_elements;
+    if (is_elements || !(ctx->features & WALLY_MS_IS_TAPROOT))
+        return false;
+    /* Allow rawtr() for Elements since it is not tweaked like tr() */
+    return !ctx->top_node || ctx->top_node->kind != KIND_DESCRIPTOR_RAW_TR;
 }
 
 /* Function prototype */
