@@ -4621,7 +4621,7 @@ int wally_psbt_get_input_signing_script(const struct wally_psbt *psbt,
     if (!bytes_out || !len || !written)
         return WALLY_EINVAL;
     ret = get_signing_script(psbt, index, &p, written);
-    if (ret == WALLY_OK && *written <= len)
+    if (ret == WALLY_OK && *written && *written <= len)
         memcpy(bytes_out, p, *written);
     return ret;
 }
@@ -4765,7 +4765,7 @@ int wally_psbt_get_input_scriptcode(const struct wally_psbt *psbt, size_t index,
         return WALLY_EINVAL;
     ret = get_scriptcode(psbt, index, p2pkh, sizeof(p2pkh),
                          script, script_len, &p, written);
-    if (ret == WALLY_OK && *written <= len)
+    if (ret == WALLY_OK && *written && *written <= len)
         memcpy(bytes_out, p, *written);
     return ret;
 }
