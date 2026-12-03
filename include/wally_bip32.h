@@ -109,6 +109,25 @@ WALLY_CORE_API int bip32_key_free(
 
 /**
  * Initialize a key.
+ *
+ * :param version: One of the :ref:`bip32-version-codes` for the resulting key.
+ * :param depth: The depth of the key in the HD tree. Must be less than 256.
+ * :param child_num: The child number, or 0 for a master key.
+ * :param chain_code: The chain code of the key.
+ * :param chain_code_len: Must be `WALLY_BIP32_CHAIN_CODE_LEN`.
+ * :param pub_key: The public key, or NULL to compute it from ``priv_key``.
+ * :param pub_key_len: Must be 0 or `EC_PUBLIC_KEY_LEN`.
+ * :param priv_key: The private key. May be NULL if ``pub_key`` is given and
+ *|    a public key is being created.
+ * :param priv_key_len: Must be 0 or `EC_PRIVATE_KEY_LEN`.
+ * :param hash160: The Hash160 of the key, or NULL to compute it.
+ * :param hash160_len: Must be 0 or `HASH160_LEN`.
+ * :param parent160: The Hash160 of the key's parent, or NULL.
+ * :param parent160_len: Must be 0, `BIP32_KEY_FINGERPRINT_LEN` or `HASH160_LEN`.
+ * :param output: Destination for the resulting extended key.
+ *
+ * .. note:: ``pub_key``, ``priv_key`` and ``hash160`` may be passed as buffers
+ *|    of all-zeros, in which case they are treated as NULL inputs.
  */
 WALLY_CORE_API int bip32_key_init(
     uint32_t version,
