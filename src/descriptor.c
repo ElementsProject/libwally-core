@@ -673,6 +673,12 @@ static bool node_has_uncompressed_key(const ms_ctx *ctx, const ms_node *node)
     return false;
 }
 
+static bool node_is_bare_number(const ms_node *node)
+{
+    /* A bare number must not have any wrappers applied */
+    return node && node->kind == KIND_NUMBER && node->wrapper_str[0] == '\0';
+}
+
 static inline bool node_is_ct(const ms_node *node)
 {
 #ifdef BUILD_ELEMENTS
@@ -924,7 +930,7 @@ static int verify_multi_impl(ms_ctx *ctx, ms_node *node, uint32_t flags, int32_t
     int64_t key_count = 0;
 
     if (!top || !key || top->builtin ||
-        top->kind != KIND_NUMBER || top->number <= 0)
+        !node_is_bare_number(top) || top->number < 1)
         return WALLY_EINVAL;
 
     if ((ctx->features & WALLY_MS_IS_TAPSCRIPT) != (flags & WALLY_MS_IS_TAPSCRIPT))
@@ -996,8 +1002,8 @@ static int verify_tr(ms_ctx *ctx, ms_node *node)
 static int verify_delay(ms_ctx *ctx, ms_node *node)
 {
     (void)ctx;
-    if (node->child->builtin || node->child->kind != KIND_NUMBER ||
-        node->child->number <= 0 || node->child->number > 0x7fffffff)
+    if (node->child->builtin || !node_is_bare_number(node->child) ||
+        node->child->number < 1 || node->child->number > 0x7fffffff)
         return WALLY_EINVAL;
 
     node->type_properties = builtin_get(node)->type_properties;
@@ -1237,7 +1243,7 @@ static int verify_thresh(ms_ctx *ctx, ms_node *node)
     bool all_e = true, all_m = true;
 
     (void)ctx;
-    if (!top || top->builtin || top->kind != KIND_NUMBER)
+    if (!top || top->builtin || !node_is_bare_number(top))
         return WALLY_EINVAL;
 
     for (child = top->next; child; child = child->next) {

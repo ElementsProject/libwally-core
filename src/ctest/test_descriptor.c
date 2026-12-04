@@ -1054,7 +1054,7 @@ static const descriptor_test g_descriptor_cases[] = {
         "", VARS_STD
     }, {
         /* Note that core accepts invalid older values with a warning,
-         * likey for back-compat. Wally rejects them as dangerous. */
+         * likely for back-compat. Wally rejects them as dangerous. */
         "miniscript - older too large (blocks)",
         "older(65536)",
         WALLY_NETWORK_NONE, 0, 0, 0, NULL, WALLY_MINISCRIPT_ONLY,
@@ -1067,6 +1067,12 @@ static const descriptor_test g_descriptor_cases[] = {
         NULL,
         "", VARS_STD
     }, {
+        "miniscript - older value may not have wrappers",
+        "older(v:1)",
+        WALLY_NETWORK_NONE, 0, 0, 0, NULL, WALLY_MINISCRIPT_ONLY,
+        NULL,
+        "", VARS_STD
+    }, {
         "miniscript - Rust-miniscript context test",
         "or_i(pk(uncompressed),pk(uncompressed))",
         WALLY_NETWORK_NONE, 0, 0, 0, NULL, WALLY_MINISCRIPT_ONLY,
@@ -1074,13 +1080,19 @@ static const descriptor_test g_descriptor_cases[] = {
         "", VARS_STD
     }, {
         "miniscript - Threshold greater than the number of policies",
-        "thresh(3,c:pk_k(03d30199d74fb5a22d47b6e054e2f378cedacffcb89904a61d75d0dbd407143e65),sc:pk_k(03fff97bd5755eeea420453a14355235d382f6472f8568a18b2f057a1460297556))",
+        "thresh(3,c:pk_k(key_1),sc:pk_k(key_2))",
         WALLY_NETWORK_NONE, 0, 0, 0, NULL, WALLY_MINISCRIPT_ONLY,
         NULL,
         "", VARS_STD
     }, {
-        "miniscript - Threshold of 0 is not allowed",
-        "thresh(0,c:pk_k(03d30199d74fb5a22d47b6e054e2f378cedacffcb89904a61d75d0dbd407143e65),sc:pk_k(03fff97bd5755eeea420453a14355235d382f6472f8568a18b2f057a1460297556))",
+        "miniscript - thresh threshold of 0 is not allowed",
+        "thresh(0,c:pk_k(key_1),sc:pk_k(key_2))",
+        WALLY_NETWORK_NONE, 0, 0, 0, NULL, WALLY_MINISCRIPT_ONLY,
+        NULL,
+        "", VARS_STD
+     }, {
+        "miniscript - thresh threshold may not have wrappers",
+        "thresh(v:1,c:pk_k(key_1),sc:pk_k(key_2))",
         WALLY_NETWORK_NONE, 0, 0, 0, NULL, WALLY_MINISCRIPT_ONLY,
         NULL,
         "", VARS_STD
@@ -1915,19 +1927,23 @@ static const descriptor_test g_descriptor_cases[] = {
         WALLY_NETWORK_BITCOIN_MAINNET, 0, 0, 0, NULL, 0, NULL, "", VARS_STD
     },{
         "descriptor - multi - no threshold",
-        "multi(022f8bde4d1a07209355b4a7250a5c5128e88b84bddc619ab7cba8d569b240efe4,025cbdf0646e5db4eaa398f365f2ea7a0e3d419b7e0330e39ce92bddedcac4f9bc)",
+        "multi(key_1,key_2)",
         WALLY_NETWORK_BITCOIN_MAINNET, 0, 0, 0, NULL, 0, NULL, "", VARS_STD
     },{
         "descriptor - multi - zero threshold",
-        "multi(0,022f8bde4d1a07209355b4a7250a5c5128e88b84bddc619ab7cba8d569b240efe4)",
+        "multi(0,key_1)",
         WALLY_NETWORK_BITCOIN_MAINNET, 0, 0, 0, NULL, 0, NULL, "", VARS_STD
     },{
         "descriptor - multi - negative threshold",
-        "multi(-1,022f8bde4d1a07209355b4a7250a5c5128e88b84bddc619ab7cba8d569b240efe4)",
+        "multi(-1,key_1)",
         WALLY_NETWORK_BITCOIN_MAINNET, 0, 0, 0, NULL, 0, NULL, "", VARS_STD
     },{
         "descriptor - multi - too-high threshold",
-        "multi(2,022f8bde4d1a07209355b4a7250a5c5128e88b84bddc619ab7cba8d569b240efe4)",
+        "multi(2,key_1)",
+        WALLY_NETWORK_BITCOIN_MAINNET, 0, 0, 0, NULL, 0, NULL, "", VARS_STD
+    },{
+        "descriptor - multi - wrapper on threshold",
+        "multi(v:2,key_1,key_2)",
         WALLY_NETWORK_BITCOIN_MAINNET, 0, 0, 0, NULL, 0, NULL, "", VARS_STD
     },{
         "descriptor - multi - non-key child",
