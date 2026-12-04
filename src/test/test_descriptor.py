@@ -33,6 +33,7 @@ MS_IS_ELIP150      = 0x400
 MS_IS_ELIP151      = 0x800
 MS_IS_TAPROOT      = 0x1000
 MS_IS_TAPSCRIPT    = 0x2000
+MS_IS_RAW_EXPR     = 0x4000
 
 NO_CHECKSUM = 0x1 # WALLY_MS_CANONICAL_NO_CHECKSUM
 
@@ -393,6 +394,12 @@ class DescriptorTests(unittest.TestCase):
             # Hex pubkey, uncompressed
             ('pk(0414fc03b8df87cd7b872996810db8458d61da8448e531569c8517b469a119d267be5645686309c6e6736dbd93940707cc9143d3cf29f1b877ff340e2cb2d259cf)',
              0, MS_IS_UNCOMPRESSED|MS_IS_RAW|MS_IS_DESCRIPTOR, 2, 1),
+            # Raw script
+            ('raw(51024e73)',
+             0, MS_IS_RAW_EXPR|MS_IS_DESCRIPTOR, 2, 0),
+            # Raw traproot (pre-tweaked key)
+            ('rawtr(b71aa79cab0ae2d83b82d44cbdc23f5dcca3797e8ba622c4e45a8f7dce28ba0e)',
+             0, MS_IS_TAPROOT|MS_IS_RAW_EXPR|MS_IS_RAW|MS_IS_X_ONLY|MS_IS_DESCRIPTOR, 2, 1),
             # Miniscript
             ('j:and_v(vdv:after(1567547623),older(2016))',
              MS_ONLY | ALLOW_NON_SANE, 0, 3, 0),

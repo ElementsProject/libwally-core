@@ -974,6 +974,7 @@ static int verify_raw(ms_ctx *ctx, ms_node *node)
         return WALLY_EINVAL;
     if (child_count && (node->child->builtin || !(node->child->kind & KIND_RAW)))
         return WALLY_EINVAL;
+    ctx->features |= WALLY_MS_IS_RAW_EXPR;
     return WALLY_OK;
 }
 
@@ -983,6 +984,7 @@ static int verify_raw_tr(ms_ctx *ctx, ms_node *node)
         node_has_uncompressed_key(ctx, node))
         return WALLY_EINVAL;
     node->type_properties = builtin_get(node)->type_properties;
+    ctx->features |= WALLY_MS_IS_RAW_EXPR;
     return WALLY_OK;
 }
 
