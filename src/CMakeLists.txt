@@ -84,6 +84,10 @@ if(WALLYCORE_MINIMAL)
     target_compile_definitions(wallycore PRIVATE BUILD_MINIMAL)
 endif()
 
+if(WALLYCORE_ENABLE_WASM)
+    target_compile_definitions(wallycore PRIVATE WASM_BUILD=1)
+endif()
+
 if(WALLYCORE_ENABLE_PSA_CRYPTO)
     find_library(WALLYCORE_PSA_CRYPTO_LIB NAMES tfpsacrypto mbedcrypto REQUIRED)
     target_link_libraries(wallycore PUBLIC ${WALLYCORE_PSA_CRYPTO_LIB})
