@@ -3943,7 +3943,6 @@ static bool check_parsed_descriptor(const struct wally_descriptor *descriptor)
     return true;
 }
 
-
 static bool check_descriptor_to_script(const descriptor_test* test)
 {
     struct wally_descriptor *descriptor;
@@ -4023,30 +4022,25 @@ static bool check_descriptor_to_script(const descriptor_test* test)
     if (ret == WALLY_OK && written > script_len) {
         printf("descriptor_to_script: wrote more than computed length:\n");
         printf("%s: %d vs %d!\n", test->name, (int)written, (int)script_len);
-        ret = false;
-        goto end;
+        return false;
     }
-    if (!check_ret("descriptor_to_script", ret, expected_ret)) {
-        ret = false;
-        goto end;
-    }
+    if (!check_ret("descriptor_to_script", ret, expected_ret))
+        return false;
+
     if (expected_ret != WALLY_OK) {
-        /* Failure case: stop testing here */
-        ret = true;
-        goto end;
+        wally_descriptor_free(descriptor);
+        free(script);
+        return true; /* Failure case: stop testing here */
     }
 
     if (upper_limit < written) {
         printf("descriptor_to_script: computed < written\n");
-        ret = false;
-        goto end;
+        return false;
     }
 
     ret = wally_descriptor_get_features(descriptor, &features);
-    if (!check_ret("descriptor_get_features", ret, WALLY_OK)) {
-        ret = false;
-        goto end;
-    }
+    if (!check_ret("descriptor_get_features", ret, WALLY_OK))
+        return false;
 
     if (!(features & WALLY_MS_IS_TAPROOT)) {
         /* Taptree functions fail for non-tr() expressions, including
@@ -4055,58 +4049,49 @@ static bool check_descriptor_to_script(const descriptor_test* test)
         size_t control_block_len;
         ret = wally_descriptor_get_taproot_merkle_root(descriptor, 0, 0, 0,
                                                        merkle_root, sizeof(merkle_root));
-        if (!check_ret("get_taproot_merkle_root", ret, WALLY_EINVAL)) {
-            ret = false;
-            goto end;
-        }
+        if (!check_ret("get_taproot_merkle_root", ret, WALLY_EINVAL))
+            return false;
+
         ret = wally_descriptor_get_taproot_control_block_len(descriptor, 0, 0, 0, 0,
                                                              &control_block_len);
-        if (!check_ret("get_taproot_control_block_len", ret, WALLY_EINVAL)) {
-            ret = false;
-            goto end;
-        }
+        if (!check_ret("get_taproot_control_block_len", ret, WALLY_EINVAL))
+            return false;
     }
 
     len_ret = wally_descriptor_to_script_get_maximum_length(descriptor,
                                                             0, 0, 0, 0, 0, 0,
                                                             &max_written);
     if (!check_ret("descriptor_to_script_get_maximum_length", len_ret, WALLY_OK) ||
-        max_written < written) {
-        ret = false;
-        goto end;
-    }
+        max_written < written)
+        return false;
 
     if (upper_limit > max_written) {
         printf("descriptor_to_script: computed %d > max written %d\n",
                (int)upper_limit, (int)max_written);
-        ret = false;
-        goto end;
+        return false;
     }
 
     ret = wally_descriptor_get_checksum(descriptor, 0, &checksum);
-    if (!check_ret("descriptor_get_checksum", ret, WALLY_OK)) {
-        ret = false;
-        goto end;
-    }
+    if (!check_ret("descriptor_get_checksum", ret, WALLY_OK))
+        return false;
 
     ret = wally_descriptor_canonicalize(descriptor, 0, &canonical);
     wally_free_string(canonical);
-    if (!check_ret("descriptor_canonicalize", ret, WALLY_OK)) {
-        ret = false;
-        goto end;
-    }
+    if (!check_ret("descriptor_canonicalize", ret, WALLY_OK))
+        return false;
 
     ret = check_varbuff("descriptor_to_script", script, written, test->script) &&
-          (!*test->checksum || !strcmp(checksum, test->checksum));
-    if (!ret)
+                        (!*test->checksum || !strcmp(checksum, test->checksum));
+    if (!ret) {
         printf("descriptor_to_script:  expected checksum [%s], got [%s]\n",
                test->checksum, checksum);
+        return false;
+    }
 
     wally_free_string(checksum);
-end:
     wally_descriptor_free(descriptor);
     free(script);
-    return !!ret;
+    return true;
 }
 
 static bool check_descriptor_to_address(const struct address_test *test)
