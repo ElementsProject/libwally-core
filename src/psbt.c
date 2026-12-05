@@ -14,9 +14,6 @@
 #include "tx_io.h"
 
 /* TODO:
- * - When setting utxo in an input via the psbt (in the SWIG
- *   case), check the txid matches the input (see is_matching_txid() call
- *   in the signing code).
  * - When signing, validate the existing signatures and refuse to sign if
  *   any are incorrect. This prevents others pretending to sign and then
  *   gaining our signature without having provided theirs.
@@ -38,10 +35,6 @@
 
 static const uint8_t PSBT_MAGIC[5] = {'p', 's', 'b', 't', 0xff};
 static const uint8_t PSET_MAGIC[5] = {'p', 's', 'e', 't', 0xff};
-
-/* Note we mask given indices regardless of PSBT/PSET, since enormous
- * indices can never be valid on BTC either */
-#define MASK_INDEX(index) ((index) & WALLY_TX_INDEX_MASK)
 
 /* BIP-371 does not limit the number of tapleaf hashes per key. Limit
  * to 512 hashes until a need is demonstrated for a larger limit */
@@ -77,19 +70,13 @@ static int tx_clone_alloc(const struct wally_tx *src, struct wally_tx **dst) {
     return wally_tx_clone_alloc(src, 0, dst);
 }
 
-static int is_matching_txid(const struct wally_tx *tx,
-                            const unsigned char *txid, size_t txid_len)
+static bool is_matching_txid(const struct wally_tx *tx,
+                             const unsigned char *txhash, size_t txhash_len)
 {
-    unsigned char src_txid[WALLY_TXHASH_LEN];
-    int ret;
-
-    if (!tx || !txid || txid_len != WALLY_TXHASH_LEN)
-        return WALLY_EINVAL;
-
-    ret = wally_tx_get_txid(tx, src_txid, sizeof(src_txid));
-    if (ret == WALLY_OK && memcmp(src_txid, txid, txid_len))
-        ret = WALLY_EINVAL; /* Txid doesn't match */
-    return ret;
+    unsigned char computed[WALLY_TXHASH_LEN];
+    return tx && txhash && txhash_len == WALLY_TXHASH_LEN &&
+           wally_tx_get_txid(tx, computed, sizeof(computed)) == WALLY_OK &&
+           !memcmp(computed, txhash, txhash_len);
 }
 
 static bool psbt_is_valid(const struct wally_psbt *psbt)
@@ -435,14 +422,18 @@ int wally_psbt_input_add_signature(struct wally_psbt_input *input,
 }
 SET_MAP(wally_psbt_input, unknown,)
 int wally_psbt_input_set_previous_txid(struct wally_psbt_input *input,
-                                       const unsigned char *txhash, size_t len)
+                                       const unsigned char *txhash, size_t txhash_len)
 {
-    if (!input || BYTES_INVALID_N(txhash, len, WALLY_TXHASH_LEN))
+    if (!input || BYTES_INVALID_N(txhash, txhash_len, WALLY_TXHASH_LEN))
         return WALLY_EINVAL;
-    if (txhash)
-        memcpy(input->txhash, txhash, WALLY_TXHASH_LEN);
-    else
-        wally_clear(input->txhash, WALLY_TXHASH_LEN);
+    if (txhash && !mem_is_zero(txhash, txhash_len)) {
+        if (!memcmp(input->txhash, txhash, txhash_len))
+            return WALLY_OK; /* No-op */
+        if (input->utxo && !is_matching_txid(input->utxo, txhash, txhash_len))
+            return WALLY_EINVAL; /* Does not match existing utxo */
+        memcpy(input->txhash, txhash, txhash_len);
+    } else
+        wally_clear(input->txhash, txhash_len);
     return WALLY_OK;
 }
 
@@ -473,10 +464,10 @@ int wally_psbt_input_set_sighash(struct wally_psbt_input *input, uint32_t sighas
 
 int wally_psbt_input_set_output_index(struct wally_psbt_input *input, uint32_t index)
 {
-    if (!input)
+    if (!input || (index & ~WALLY_TX_INDEX_MASK) ||
+        (input->utxo && index >= input->utxo->num_outputs))
         return WALLY_EINVAL;
-    /* The PSBT index ignores any elements issuance/pegin flags */
-    input->index = MASK_INDEX(index);
+    input->index = index;
     return WALLY_OK;
 }
 
@@ -1559,6 +1550,51 @@ int wally_psbt_find_input_spending_utxo(const struct wally_psbt *psbt,
     return WALLY_OK; /* Not found, return 0 */
 }
 
+/* Ensure a utxo is consistent with an inputs prevout details.
+ * allow_update sets previous txid if none was present (v2 only).
+ */
+static bool psbt_validate_utxo(const struct wally_psbt *psbt,
+                               struct wally_psbt_input *input,
+                               const struct wally_tx *utxo, bool allow_update)
+{
+    size_t index;
+
+    if (!psbt || !input)
+        return false;
+
+    if (!utxo)
+        return true; /* Can always un-set the current utxo */
+
+    index = input - psbt->inputs; /* Must be inside psbt->inputs */
+
+    /* Check the prevout index exists in the utxo */
+    if (psbt->version == PSBT_0) {
+        if (!psbt->tx || psbt->tx->num_inputs <= index)
+            return false; /* Shouldn't happen! */
+        if (psbt->tx->inputs[index].index >= utxo->num_outputs)
+            return false;
+    } else if (input->index >= utxo->num_outputs)
+        return false;
+
+    if (psbt->version == PSBT_0) {
+        /* v0: Check against global tx input */
+        return is_matching_txid(utxo, psbt->tx->inputs[index].txhash,
+                                sizeof(psbt->tx->inputs[index].txhash));
+    }
+
+    if (!allow_update || !mem_is_zero(input->txhash, WALLY_TXHASH_LEN)) {
+        /* v2, set: Check against psbt input prevout txid */
+        return is_matching_txid(utxo, input->txhash, sizeof(input->txhash));
+    } else {
+        /* v2, unset: Compute and set psbt input prevout txid */
+        unsigned char txhash[WALLY_TXHASH_LEN];
+        if (wally_tx_get_txid(utxo, txhash, sizeof(txhash)) != WALLY_OK)
+            return false;
+        memcpy(input->txhash, txhash, sizeof(txhash));
+        return true;
+    }
+}
+
 #ifndef WALLY_ABI_NO_ELEMENTS
 int wally_psbt_get_global_scalars_size(const struct wally_psbt *psbt, size_t *written)
 {
@@ -1819,7 +1855,7 @@ static int psbt_input_from_tx_input(struct wally_psbt *psbt,
         return WALLY_OK; /* Nothing to do */
 
     memcpy(dst->txhash, txin->txhash, WALLY_TXHASH_LEN);
-    dst->index = MASK_INDEX(txin->index);
+    dst->index = txin->index & WALLY_TX_INDEX_MASK;
     dst->sequence = txin->sequence;
 
     if (psbt->version == PSBT_2) {
@@ -2392,7 +2428,7 @@ static int pull_psbt(const unsigned char **cursor, size_t *max,
     return ret;
 }
 
-static int pull_psbt_input(const struct wally_psbt *psbt,
+static int pull_psbt_input(struct wally_psbt *psbt,
                            const unsigned char **cursor, size_t *max,
                            uint32_t tx_flags, uint32_t flags,
                            struct wally_psbt_input *result)
@@ -2400,6 +2436,7 @@ static int pull_psbt_input(const struct wally_psbt *psbt,
     size_t key_len, val_len;
     const unsigned char *pre_key = *cursor, *val_p;
     const bool is_pset = (tx_flags & WALLY_TX_FLAG_USE_ELEMENTS) != 0;
+    struct wally_tx *non_witness_utxo = NULL;
     uint64_t mandatory = psbt->version == PSBT_0 ? PSBT_IN_MANDATORY_V0 : PSBT_IN_MANDATORY_V2;
     uint64_t disallowed = psbt->version == PSBT_0 ? PSBT_IN_DISALLOWED_V0 : PSBT_IN_DISALLOWED_V2;
     uint64_t keyset = 0;
@@ -2449,7 +2486,7 @@ static int pull_psbt_input(const struct wally_psbt *psbt,
 
             switch (field_type) {
             case PSBT_IN_NON_WITNESS_UTXO:
-                ret = pull_tx(cursor, max, tx_flags, &result->utxo);
+                ret = pull_tx(cursor, max, tx_flags, &non_witness_utxo);
                 break;
             case PSBT_IN_WITNESS_UTXO:
                 ret = pull_tx_output(cursor, max, is_pset, &result->witness_utxo);
@@ -2485,14 +2522,15 @@ static int pull_psbt_input(const struct wally_psbt *psbt,
                 break;
             case PSBT_IN_PREVIOUS_TXID:
                 pull_varlength_buff(cursor, max, &val_p, &val_len);
-                ret = wally_psbt_input_set_previous_txid(result, val_p, val_len);
+                if (val_len != WALLY_TXHASH_LEN || mem_is_zero(val_p, val_len))
+                    ret = WALLY_EINVAL;
+                else
+                    memcpy(result->txhash, val_p, val_len);
                 break;
             case PSBT_IN_OUTPUT_INDEX:
                 result->index = pull_le32_subfield(cursor, max);
-                if (is_pset && (result->index & ~WALLY_TX_INDEX_MASK) &&
-                    (flags & WALLY_PSBT_PARSE_FLAG_STRICT))
+                if (result->index & ~WALLY_TX_INDEX_MASK)
                     ret = WALLY_EINVAL;
-                result->index = MASK_INDEX(result->index);
                 break;
             case PSBT_IN_SEQUENCE:
                 result->sequence = pull_le32_subfield(cursor, max);
@@ -2581,6 +2619,15 @@ unknown:
         ret = wally_psbt_input_set_sighash(result, result->sighash);
     }
 
+    if (ret == WALLY_OK && non_witness_utxo) {
+        if (!psbt_validate_utxo(psbt, result, non_witness_utxo, false))
+            ret = WALLY_EINVAL;
+        else {
+            result->utxo = non_witness_utxo;
+            non_witness_utxo = NULL; /* Now owned by the input */
+        }
+    }
+
 #ifdef BUILD_ELEMENTS
     if (ret == WALLY_OK && is_pset) {
         const uint32_t strict_flags = flags | WALLY_PSBT_PARSE_FLAG_STRICT;
@@ -2602,6 +2649,8 @@ unknown:
             ret = WALLY_EINVAL;
     }
 #endif /* BUILD_ELEMENTS */
+    if (non_witness_utxo)
+        wally_tx_free(non_witness_utxo);
     return ret;
 }
 
@@ -4631,7 +4680,7 @@ static int get_scriptcode(const struct wally_psbt *psbt, size_t index,
                           const unsigned char *scriptcode, size_t scriptcode_len,
                           const unsigned char **script, size_t *script_len)
 {
-    const struct wally_psbt_input *inp = psbt_get_input(psbt, index);
+    struct wally_psbt_input *inp = psbt_get_input(psbt, index);
     uint32_t sighash_type;
     int ret;
 
@@ -4644,13 +4693,8 @@ static int get_scriptcode(const struct wally_psbt *psbt, size_t index,
         return WALLY_EINVAL;
 
     if (inp->utxo) {
-        unsigned char txid[WALLY_TXHASH_LEN];
-
-        ret = wally_psbt_get_input_previous_txid(psbt, index, txid, sizeof(txid));
-        if (ret == WALLY_OK)
-           ret = is_matching_txid(inp->utxo, txid, sizeof(txid));
-        if (ret != WALLY_OK)
-            return ret; /* Prevout doesn't match input */
+        if (!psbt_validate_utxo(psbt, inp, inp->utxo, false))
+            return WALLY_EINVAL; /* Prevout doesn't match input */
 
         if (inp->witness_utxo) {
             /* Have witness + non-witness utxos: verify they are consistent */
@@ -6092,11 +6136,11 @@ int wally_psbt_get_input_previous_txid(const struct wally_psbt *psbt, size_t ind
                                        unsigned char *bytes_out, size_t len)
 {
     struct wally_psbt_input *p = psbt_get_input(psbt, index);
-    const unsigned char *txid;
+    const unsigned char *txhash;
     if (!p || !bytes_out || len != WALLY_TXHASH_LEN)
         return WALLY_EINVAL;
-    txid = psbt->version == PSBT_0 ? psbt->tx->inputs[index].txhash : p->txhash;
-    memcpy(bytes_out, txid, WALLY_TXHASH_LEN);
+    txhash = psbt->version == PSBT_0 ? psbt->tx->inputs[index].txhash : p->txhash;
+    memcpy(bytes_out, txhash, len);
     return WALLY_OK;
 }
 
@@ -6166,7 +6210,16 @@ int wally_psbt_has_input_required_lockheight(const struct wally_psbt *psbt,
     return WALLY_OK;
 }
 
-PSBT_SET_S(input, utxo, wally_tx)
+int wally_psbt_set_input_utxo(struct wally_psbt *psbt, size_t index,
+                              const struct wally_tx *utxo)
+{
+    struct wally_psbt_input *p = psbt_get_input(psbt, index);
+    const bool allow_update = true;
+    if (!psbt_validate_utxo(psbt, p, utxo, allow_update))
+        return WALLY_EINVAL;
+    return wally_psbt_input_set_utxo(p, utxo);
+}
+
 PSBT_SET_S(input, witness_utxo, wally_tx_output)
 int wally_psbt_set_input_witness_utxo_from_tx(struct wally_psbt *psbt, size_t index,
                                               const struct wally_tx *utxo, uint32_t utxo_index)
@@ -6193,8 +6246,39 @@ int wally_psbt_add_input_signature(struct wally_psbt *psbt, size_t index,
 
 PSBT_SET_S(input, unknowns, wally_map)
 PSBT_SET_I(input, sighash, uint32_t, PSBT_0)
-PSBT_SET_B(input, previous_txid, PSBT_2)
-PSBT_SET_I(input, output_index, uint32_t, PSBT_2)
+
+int wally_psbt_set_input_previous_txid(struct wally_psbt *psbt, size_t index,
+                                       const unsigned char *txhash, size_t txhash_len)
+{
+    struct wally_psbt_input *p = psbt_get_input(psbt, index);
+
+    if (!p || psbt->version != PSBT_2 ||
+        BYTES_INVALID_N(txhash, txhash_len, WALLY_TXHASH_LEN))
+        return WALLY_EINVAL;
+    if (!txhash || mem_is_zero(txhash, txhash_len)) {
+        wally_clear(p->txhash, sizeof(p->txhash));
+        return WALLY_OK;
+    } else {
+        unsigned char tmp[WALLY_TXHASH_LEN];
+        int ret;
+        memcpy(tmp, p->txhash, sizeof(p->txhash));
+        ret = wally_psbt_input_set_previous_txid(p, txhash, txhash_len);
+        if (ret != WALLY_OK)
+            memcpy(p->txhash, tmp, WALLY_TXHASH_LEN); /* Undo */
+        return ret;
+    }
+}
+
+int wally_psbt_set_input_output_index(struct wally_psbt *psbt, size_t index,
+                                      uint32_t output_index)
+{
+    struct wally_psbt_input *p = psbt_get_input(psbt, index);
+
+    if (!p || psbt->version != PSBT_2)
+        return WALLY_EINVAL;
+    return wally_psbt_input_set_output_index(p, output_index);
+}
+
 PSBT_SET_I(input, sequence, uint32_t, PSBT_2)
 int wally_psbt_clear_input_sequence(struct wally_psbt *psbt, size_t index) {
     if (!psbt || psbt->version != PSBT_2) return WALLY_EINVAL;
