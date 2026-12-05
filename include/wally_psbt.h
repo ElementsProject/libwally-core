@@ -153,8 +153,10 @@ struct wally_psbt {
  * Set the previous txid in an input.
  *
  * :param input: The input to update.
- * :param txhash: The previous hash for this input.
- * :param txhash_len: Length of ``txhash`` in bytes. Must be `WALLY_TXHASH_LEN`.
+ * :param txhash: The previous txid for this input, or NULL to clear it.
+ * :param txhash_len: Length of ``txhash`` in bytes. Must be `WALLY_TXHASH_LEN` or 0.
+ *
+ * .. note:: `txhash` is validated against any non-witness UTXO present.
  */
 WALLY_CORE_API int wally_psbt_input_set_previous_txid(
     struct wally_psbt_input *input,
@@ -166,6 +168,8 @@ WALLY_CORE_API int wally_psbt_input_set_previous_txid(
  *
  * :param input: The input to update.
  * :param index: The index of the spent output for this input.
+ *
+ * .. note:: `index` is validated against any non-witness UTXO present.
  */
 WALLY_CORE_API int wally_psbt_input_set_output_index(
     struct wally_psbt_input *input,
@@ -190,10 +194,14 @@ WALLY_CORE_API int wally_psbt_input_clear_sequence(
     struct wally_psbt_input *input);
 
 /**
- * Set the utxo in an input.
+ * Set the non-witness utxo in an input.
  *
  * :param input: The input to update.
- * :param utxo: The (non witness) utxo for this input if it exists.
+ * :param utxo: The non-witness utxo for this input if it exists.
+ *
+ * .. note:: `utxo` is validated against any previous txid/output index
+ *|    present (non-v0 only). Prefer `wally_psbt_set_input_utxo` which
+ *|    validates more thoroughly and handles v0 also.
  */
 WALLY_CORE_API int wally_psbt_input_set_utxo(
     struct wally_psbt_input *input,

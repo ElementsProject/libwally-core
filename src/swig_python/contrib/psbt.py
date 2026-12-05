@@ -330,8 +330,6 @@ class PSBTTests(unittest.TestCase):
         self.assertIsNotNone(dummy_tx)
         self._throws(psbt_set_global_tx, None, dummy_tx)  # NULL PSBT
         self._throws(psbt_set_global_tx, psbt2, dummy_tx) # V2, unsupported
-        dummy_tx_txout = tx_output_init(tx_get_output_satoshi(dummy_tx, 0),
-                                        tx_get_output_script(dummy_tx, 0))
 
         dummy_txout = tx_output_init(1234567, bytearray(b'\x00' * 33))
         if is_elements_build():
@@ -439,23 +437,19 @@ class PSBTTests(unittest.TestCase):
         # Inputs
         #
         for p in [psbt, psbt2]:
-            self._try_set(psbt_set_input_utxo, p, dummy_tx)
-            self.assertEqual(psbt_get_input_utxo(p, 0), None)
+            # The non-witness UTXO must be the transaction the input spends,
+            # so the psbt's own (spending) tx is rejected
+            self._throws(psbt_set_input_utxo, p, 0, dummy_tx)
             self._try_invalid(psbt_get_input_utxo, p)
             self._try_set(psbt_set_input_witness_utxo, p, dummy_txout)
             self.assertEqual(psbt_get_input_witness_utxo(p, 0), None)
             self._try_invalid(psbt_get_input_witness_utxo, p)
-            # 'best' UTXO: returns witness UTXO or non-witness UTXO if no witness UTXO
+            # 'best' UTXO: returns the witness UTXO when present
             self._try_invalid(psbt_get_input_best_utxo, p)
             self.assertEqual(psbt_get_input_best_utxo(p, 0), None) # No UTXO present
-            psbt_set_input_utxo(p, 0, dummy_tx)
             psbt_set_input_witness_utxo(p, 0, dummy_txout)
-            # With both present, returns the witness UTXO
             self.check_txout(psbt_get_input_best_utxo(p, 0), dummy_txout)
-            # With only the non-witness UTXO present, returns the non-witness UTXO
             psbt_set_input_witness_utxo(p, 0, None)
-            self.check_txout(psbt_get_input_best_utxo(p, 0), dummy_tx_txout)
-            psbt_set_input_utxo(p, 0, None)
 
             for field in ['redeem_script', 'witness_script', 'final_scriptsig']:
                 setfn, getfn, lenfn, hasfn, clearfn = accessors('input', field)

@@ -57,6 +57,68 @@ static struct wally_psbt *signer_psbt(uint32_t version, uint32_t sighash)
     return psbt;
 }
 
+static void check_input_prevout_setters(const struct wally_psbt *psbt_in)
+{
+    unsigned char txid[WALLY_TXHASH_LEN], other[WALLY_TXHASH_LEN], zero[WALLY_TXHASH_LEN];
+    struct wally_psbt *psbt = NULL;
+    struct wally_psbt_input *in;
+    struct wally_tx *utxo;
+
+    /* Test on a clone so the caller's PSBT is left untouched */
+    if (wally_psbt_clone_alloc(psbt_in, 0, &psbt) != WALLY_OK ||
+        psbt->version != WALLY_PSBT_VERSION_2 || !psbt->num_inputs || !psbt->inputs[0].utxo)
+        fail("Invalid psbt passed to the prevout setter test");
+    in = &psbt->inputs[0];
+
+    memset(other, 0x11, sizeof(other));
+    memset(zero, 0, sizeof(zero));
+    memcpy(txid, in->txhash, sizeof(txid));
+
+    /* Test the input level setters: these cannot validate as much as the
+     * psbt level setters can in many cases.
+     */
+
+    /* With a utxo set, the txid and index must match it */
+    if (wally_psbt_input_set_previous_txid(in, other, sizeof(other)) != WALLY_EINVAL ||
+        memcmp(in->txhash, txid, sizeof(txid)))
+        fail("Set a previous txid that does not match the utxo");
+    if (wally_psbt_input_set_output_index(in, in->utxo->num_outputs) != WALLY_EINVAL ||
+        wally_psbt_input_set_output_index(in, in->index | 0x80000000) != WALLY_EINVAL)
+        fail("Set an output index the utxo does not have");
+
+    /* With a txid set, the utxo must match it and have the output */
+    if (wally_tx_clone_alloc(in->utxo, 0, &utxo) != WALLY_OK ||
+        wally_psbt_input_set_utxo(in, NULL) != WALLY_OK ||
+        wally_psbt_input_set_previous_txid(in, other, sizeof(other)) != WALLY_OK)
+        fail("Failed to change the previous txid of an input with no utxo");
+    if (wally_psbt_input_set_utxo(in, utxo) != WALLY_EINVAL || in->utxo)
+        fail("Set a utxo that does not match the previous txid");
+    if (wally_psbt_input_set_previous_txid(in, txid, sizeof(txid)) != WALLY_OK ||
+        wally_psbt_input_set_output_index(in, utxo->num_outputs) != WALLY_OK ||
+        wally_psbt_input_set_utxo(in, utxo) != WALLY_EINVAL || in->utxo)
+        fail("Set a utxo without the output the input spends");
+
+    /* The output index is validated even when no previous txid is set: an
+     * input with no txid must not accept a utxo lacking its output.
+     */
+    if (wally_psbt_input_set_previous_txid(in, NULL, 0) != WALLY_OK ||
+        memcmp(in->txhash, zero, sizeof(zero)))
+        fail("Failed to clear the previous txid");
+    if (wally_psbt_input_set_utxo(in, utxo) != WALLY_EINVAL || in->utxo)
+        fail("Set a utxo without the output the input spends (unset txid)");
+
+    /* With a valid index and no previous txid, the utxo is accepted */
+    if (wally_psbt_input_set_output_index(in, 0) != WALLY_OK)
+        fail("Failed to set a valid output index");
+    if (wally_psbt_input_set_utxo(in, utxo) != WALLY_OK)
+        fail("Failed to set a utxo on an input with no previous txid");
+    if (wally_psbt_input_set_utxo(in, NULL) != WALLY_OK)
+        fail("Failed to un-set the utxo");
+
+    wally_tx_free(utxo);
+    wally_psbt_free(psbt);
+}
+
 /* Signing a v2 PSBT must update its modifiable flags (BIP-370), including
  * when the signatures are combined into another copy of the PSBT */
 static void check_signer_modifiable_flags(void)
@@ -265,6 +327,7 @@ static void check_finalize_legacy_multisig(void)
 int main(void)
 {
     size_t i;
+    bool tested_prevout_setters = false;
 
     for (i = 0; i < sizeof(invalid_psbts) / sizeof(invalid_psbts[0]); i++) {
         struct wally_psbt *psbt;
@@ -359,6 +422,12 @@ int main(void)
 
         wally_free_string(output);
 
+        if (!tested_prevout_setters && !is_elements && psbt->version == 2 &&
+            psbt->num_inputs && psbt->inputs[0].utxo) {
+            check_input_prevout_setters(psbt);
+            tested_prevout_setters = true; /* Only test once */
+        }
+
         /* Round-trip psbts through versions */
         if (is_elements) {
             /* Only PSETv2 is supported, so skip round-tripping */
@@ -370,6 +439,9 @@ int main(void)
             change_version(psbt_clone, WALLY_PSBT_VERSION_2, base64_in);
             change_version(psbt_clone, WALLY_PSBT_VERSION_0, base64_in);
             psbt_clone->tx->version = tx_version;
+            /* Likewise, the upgrade masks out-of-range prevout indices */
+            for (size_t j = 0; j < psbt->tx->num_inputs; ++j)
+                psbt_clone->tx->inputs[j].index = psbt->tx->inputs[j].index;
         } else if (psbt->version == WALLY_PSBT_VERSION_2) {
             /* V2 -> V0 -> V2 */
             bool has_per_input_lock = false;
