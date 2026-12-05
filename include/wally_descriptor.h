@@ -13,7 +13,7 @@ struct wally_map;
 struct wally_descriptor;
 
 /*** miniscript-flags Miniscript/Descriptor parsing flags */
-#define WALLY_MINISCRIPT_TAPSCRIPT        0x01 /** Tapscript, use x-only pubkeys */
+#define WALLY_MINISCRIPT_TAPSCRIPT        0x01 /** Tapscript, use x-only pubkeys. Implies MINISCRIPT_ONLY */
 #define WALLY_MINISCRIPT_ONLY             0x02 /** Only allow miniscript (not descriptor) expressions */
 #define WALLY_MINISCRIPT_REQUIRE_CHECKSUM 0x04 /** Require a checksum to be present */
 #define WALLY_MINISCRIPT_POLICY_TEMPLATE  0x08 /** Only allow policy templates with @n BIP32 keys */
@@ -36,8 +36,9 @@ struct wally_descriptor;
 #define WALLY_MS_IS_SLIP77        0x0200 /** A confidential ct() descriptor with SLIP-77 blinding */
 #define WALLY_MS_IS_ELIP150       0x0400 /** A confidential ct() descriptor with ELIP-150 blinding */
 #define WALLY_MS_IS_ELIP151       0x0800 /** A confidential ct() descriptor with ELIP-151 blinding */
-#define WALLY_MS_IS_TAPROOT       0x1000 /** Contains a tr() taproot expression */
+#define WALLY_MS_IS_TAPROOT       0x1000 /** Contains a tr() or rawtr() taproot expression */
 #define WALLY_MS_IS_TAPSCRIPT     0x2000 /** Contains a tr(key,{...}) tapscript tree, or is a tapscript miniscript expression */
+#define WALLY_MS_IS_RAW_EXPR      0x4000 /** Contains a raw() or (with IS_TAPROOT) rawtr() descriptor */
 #define WALLY_MS_ANY_BLINDING_KEY 0x0E00 /** SLIP-77, ELIP-150 or ELIP-151 blinding key present */
 
 /*** ms-canonicalization-flags Miniscript/Descriptor canonicalization flags */

@@ -350,7 +350,10 @@ static bool is_wrong_network(const ms_ctx *ctx,
         return false;
     if (!addr_ver->blech32[0])
         return is_elements;
-    return (ctx->features & WALLY_MS_IS_TAPROOT) && !is_elements;
+    if (is_elements || !(ctx->features & WALLY_MS_IS_TAPROOT))
+        return false;
+    /* Allow rawtr() for Elements since it is not tweaked like tr() */
+    return !ctx->top_node || ctx->top_node->kind != KIND_DESCRIPTOR_RAW_TR;
 }
 
 /* Function prototype */
@@ -670,6 +673,12 @@ static bool node_has_uncompressed_key(const ms_ctx *ctx, const ms_node *node)
     return false;
 }
 
+static bool node_is_bare_number(const ms_node *node)
+{
+    /* A bare number must not have any wrappers applied */
+    return node && node->kind == KIND_NUMBER && node->wrapper_str[0] == '\0';
+}
+
 static inline bool node_is_ct(const ms_node *node)
 {
 #ifdef BUILD_ELEMENTS
@@ -921,7 +930,7 @@ static int verify_multi_impl(ms_ctx *ctx, ms_node *node, uint32_t flags, int32_t
     int64_t key_count = 0;
 
     if (!top || !key || top->builtin ||
-        top->kind != KIND_NUMBER || top->number <= 0)
+        !node_is_bare_number(top) || top->number < 1)
         return WALLY_EINVAL;
 
     if ((ctx->features & WALLY_MS_IS_TAPSCRIPT) != (flags & WALLY_MS_IS_TAPSCRIPT))
@@ -965,6 +974,7 @@ static int verify_raw(ms_ctx *ctx, ms_node *node)
         return WALLY_EINVAL;
     if (child_count && (node->child->builtin || !(node->child->kind & KIND_RAW)))
         return WALLY_EINVAL;
+    ctx->features |= WALLY_MS_IS_RAW_EXPR;
     return WALLY_OK;
 }
 
@@ -974,6 +984,7 @@ static int verify_raw_tr(ms_ctx *ctx, ms_node *node)
         node_has_uncompressed_key(ctx, node))
         return WALLY_EINVAL;
     node->type_properties = builtin_get(node)->type_properties;
+    ctx->features |= WALLY_MS_IS_RAW_EXPR;
     return WALLY_OK;
 }
 
@@ -993,8 +1004,8 @@ static int verify_tr(ms_ctx *ctx, ms_node *node)
 static int verify_delay(ms_ctx *ctx, ms_node *node)
 {
     (void)ctx;
-    if (node->child->builtin || node->child->kind != KIND_NUMBER ||
-        node->child->number <= 0 || node->child->number > 0x7fffffff)
+    if (node->child->builtin || !node_is_bare_number(node->child) ||
+        node->child->number < 1 || node->child->number > 0x7fffffff)
         return WALLY_EINVAL;
 
     node->type_properties = builtin_get(node)->type_properties;
@@ -1234,7 +1245,7 @@ static int verify_thresh(ms_ctx *ctx, ms_node *node)
     bool all_e = true, all_m = true;
 
     (void)ctx;
-    if (!top || top->builtin || top->kind != KIND_NUMBER)
+    if (!top || top->builtin || !node_is_bare_number(top))
         return WALLY_EINVAL;
 
     for (child = top->next; child; child = child->next) {
@@ -3278,7 +3289,8 @@ static int analyze_miniscript(ms_ctx *ctx, const char *str, size_t str_len,
                      * without an el prefix, e.g. wpkh() as elwpkh() */
                     ctx->features |= WALLY_MS_IS_ELEMENTS;
                 }
-                if (node->kind == KIND_DESCRIPTOR_TR)
+                if (node->kind == KIND_DESCRIPTOR_TR ||
+                    node->kind == KIND_DESCRIPTOR_RAW_TR)
                     ctx->features |= WALLY_MS_IS_TAPROOT;
                 offset = i + 1;
                 child_offset = offset;
@@ -3726,7 +3738,6 @@ int wally_descriptor_parse(const char *miniscript,
 {
     const struct addr_ver_t *addr_ver = addr_ver_from_network(network);
     size_t num_substitutions;
-    uint32_t kind = KIND_MINISCRIPT | (flags & WALLY_MINISCRIPT_ONLY ? 0 : KIND_DESCRIPTOR);
     uint32_t max_depth = flags >> WALLY_MINISCRIPT_DEPTH_SHIFT;
     ms_ctx *ctx;
     int ret;
@@ -3748,6 +3759,9 @@ int wally_descriptor_parse(const char *miniscript,
         (flags & WALLY_MINISCRIPT_ALLOW_NON_SANE))
         return WALLY_EINVAL; /* Disallow insane policies */
 
+    if (flags & WALLY_MINISCRIPT_TAPSCRIPT)
+        flags |= WALLY_MINISCRIPT_ONLY; /* Implied */
+
     /* Allocate a context to hold the canonicalized/parsed expression */
     if (!(*output = wally_calloc(sizeof(ms_ctx))))
         return WALLY_ENOMEM;
@@ -3766,7 +3780,7 @@ int wally_descriptor_parse(const char *miniscript,
     if (ret == WALLY_OK) {
         ctx->src_len = strlen(ctx->src);
         ctx->features = WALLY_MS_IS_DESCRIPTOR; /* Un-set if miniscript found */
-        if ((flags & WALLY_MINISCRIPT_ONLY) && (flags & WALLY_MINISCRIPT_TAPSCRIPT))
+        if (flags & WALLY_MINISCRIPT_TAPSCRIPT)
             ctx->features |= WALLY_MS_IS_TAPSCRIPT; /* Apply tapscript rules */
         if (flags & WALLY_MINISCRIPT_AS_ELEMENTS) {
             ctx->features |= WALLY_MS_IS_ELEMENTS; /* Treat as an elements descriptor */
@@ -3776,9 +3790,12 @@ int wally_descriptor_parse(const char *miniscript,
             max_depth = 195; /* [ct] + [tr] + 128 max tree depth + 64 script */
         if (get_max_depth(ctx->src, ctx->src_len) > max_depth)
             ret = WALLY_EINVAL;
-        else
-            ret = analyze_miniscript(ctx, ctx->src, ctx->src_len, kind,
+        else {
+            uint32_t kind = (flags & WALLY_MINISCRIPT_ONLY ? 0 : KIND_DESCRIPTOR);
+            ret = analyze_miniscript(ctx, ctx->src, ctx->src_len,
+                                     KIND_MINISCRIPT | kind,
                                      flags, NULL, NULL, &ctx->top_node);
+        }
         if (ret == WALLY_OK && is_wrong_network(ctx, ctx->addr_ver))
             ret = WALLY_EINVAL; /* Bitcoin/Elements expression/network mismatch */
         if (ret == WALLY_OK)
@@ -3939,6 +3956,7 @@ int wally_descriptor_to_addresses(const struct wally_descriptor *descriptor,
     if (!index_args_valid(descriptor, variant, multi_index, child_num) ||
         !descriptor->addr_ver || !descriptor->script_len ||
         (uint64_t)child_num + num_addresses > BIP32_INITIAL_HARDENED_CHILD ||
+        num_addresses > SIZE_MAX / sizeof(*addresses) ||
         flags || !addresses || !num_addresses)
         return WALLY_EINVAL;
 

@@ -73,9 +73,6 @@ $ brew install swig
 - `--enable-swig-python`. Enable the [SWIG](http://www.swig.org/) Python
    interface. The resulting shared library can be imported from Python using
    the generated interface file `src/swig_python/wallycore/__init__.py`. (default: no).
-- `--enable-python-manylinux`. Enable [manylinux](https://github.com/pypa/manylinux)
-   support for building [PyPI](https://pypi.org/) compatible python wheels. Using
-   the resulting library in non-python programs requires linking with `libpython.so`.
 - `--enable-swig-java`. Enable the [SWIG](http://www.swig.org/) Java (JNI)
    interface. After building, see `src/swig_java/src/com/blockstream/libwally/Wally.java`
    for the Java interface definition (default: no).
@@ -128,7 +125,7 @@ installed.
 ### Building with CMake
 
 CMake builds the C library and its tests. The language bindings, the Android
-and WebAssembly helpers and the amalgamation are autotools-only.
+helpers, the Emscripten wasm build and the amalgamation are autotools-only.
 
 ```
 # Initialise the libsecp sources as above, then
@@ -150,11 +147,14 @@ The options take the place of the configure options above:
   `-DWALLYCORE_ENABLE_UB_SANITIZER`, `-DWALLYCORE_ENABLE_FUZZING`,
   `-DWALLYCORE_ENABLE_MBED_TLS`, `-DWALLYCORE_ENABLE_PSA_CRYPTO` for their
   `--enable-` equivalents (default: FALSE).
+- `-DWALLYCORE_ENABLE_WASM` for `--enable-wasm-interface` (default: FALSE).
 - `-DBUILD_SHARED_LIBS` for a shared library (default: FALSE).
 - `-DWALLYCORE_INSTALL` to enable the install target (default: FALSE).
 
 Use `CMAKE_TOOLCHAIN_FILE` to cross-compile, including to targets without an
-operating system.
+operating system. Pass `-DWALLYCORE_HAVE_STACK_PROTECTOR=OFF` to build without
+`-fstack-protector-strong`, for example when building a standalone wasm module
+with wasi-sdk, where it would import `random_get` from WASI.
 
 ### Python
 

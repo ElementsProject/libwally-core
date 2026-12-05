@@ -1058,19 +1058,24 @@ int bip32_key_init(uint32_t version, uint32_t depth, uint32_t child_num,
                    const unsigned char *parent160, size_t parent160_len,
                    struct ext_key *key_out)
 {
+    bool is_private_key;
+
     if (key_out)
         wally_clear(key_out, sizeof(*key_out));
 
     switch (version) {
     case BIP32_VER_MAIN_PRIVATE:
     case BIP32_VER_TEST_PRIVATE:
-        if (!priv_key || priv_key_len != key_size(priv_key) - 1)
-            return WALLY_EINVAL;
+        is_private_key = true;
+        if (!priv_key || priv_key_len != key_size(priv_key) - 1 ||
+            mem_is_zero(priv_key, priv_key_len))
+            return WALLY_EINVAL; /* Private wanted but not given */
         break;
     case BIP32_VER_MAIN_PUBLIC:
     case BIP32_VER_TEST_PUBLIC:
-        if (!pub_key || pub_key_len != key_size(pub_key))
-            return WALLY_EINVAL;
+        is_private_key = false;
+        if (!pub_key && !priv_key)
+            return WALLY_EINVAL; /* Public wanted but neither given */
         break;
     default:
         return WALLY_EINVAL;
@@ -1091,24 +1096,37 @@ int bip32_key_init(uint32_t version, uint32_t depth, uint32_t child_num,
     key_out->child_num = child_num;
 
     wally_memcpy(key_out->chain_code, chain_code, key_size(chain_code));
-    if (priv_key && version != BIP32_VER_MAIN_PUBLIC && version != BIP32_VER_TEST_PUBLIC)
+
+    if (is_private_key)
         wally_memcpy(key_out->priv_key + 1, priv_key, key_size(priv_key) - 1);
     else
         key_out->priv_key[0] = BIP32_FLAG_KEY_PUBLIC;
-    if (pub_key)
+
+    if (priv_key && !mem_is_zero(priv_key, priv_key_len)) {
+        /* Private key given: derive pubkey and compare if possible */
+        if (wally_ec_public_key_from_private_key(priv_key, priv_key_len,
+                                                 key_out->pub_key,
+                                                 key_size(pub_key)) != WALLY_OK)
+            return wipe_key_fail(key_out); /* Invalid private key */
+        if (pub_key && memcmp(pub_key, key_out->pub_key, key_size(pub_key)) &&
+            !mem_is_zero(pub_key, key_size(pub_key)))
+            return wipe_key_fail(key_out); /* Derived pubkey != given pubkey */
+    } else {
+        /* Public key given */
+        if (!pub_key ||
+            wally_ec_public_key_verify(pub_key, key_size(pub_key)) != WALLY_OK)
+            return wipe_key_fail(key_out); /* Missing or invalid pubkey */
         memcpy(key_out->pub_key, pub_key, key_size(pub_key));
-    else if (version == BIP32_VER_MAIN_PRIVATE || version == BIP32_VER_TEST_PRIVATE) {
-        /* Compute the public key if not given */
-        int ret = key_compute_pub_key(key_out);
-        if (ret != WALLY_OK) {
-            wally_clear(key_out, sizeof(*key_out));
-            return ret;
-        }
     }
-    if (hash160)
-        memcpy(key_out->hash160, hash160, key_size(hash160));
-    else if (key_compute_hash160(key_out) != WALLY_OK)
+
+    /* The key hash always derives from the public key computed above, and an
+     * all-zero supplied hash is treated as not having been given. */
+    if (key_compute_hash160(key_out) != WALLY_OK)
         return wipe_key_error(key_out);
+    if (hash160 && memcmp(hash160, key_out->hash160, key_size(hash160)) &&
+        !mem_is_zero(hash160, key_size(hash160)))
+        return wipe_key_fail(key_out); /* Derived hash160 != given hash160 */
+
     if (parent160)
         memcpy(key_out->parent160, parent160, parent160_len);
 
