@@ -3815,7 +3815,7 @@ int wally_descriptor_parse(const char *miniscript,
         }
         if (ret == WALLY_OK && !(flags & WALLY_MINISCRIPT_ALLOW_NON_SANE)) {
             ret = ensure_sane(ctx->top_node);
-            if (ret == WALLY_OK && !(flags & WALLY_MINISCRIPT_ONLY))
+            if (ret == WALLY_OK)
                 ret = ensure_base_root(ctx->top_node);
             if (ret == WALLY_OK)
                 ret = ensure_unique_keys(ctx, flags & WALLY_MINISCRIPT_POLICY_TEMPLATE);
