@@ -103,7 +103,7 @@ all-local: swig_java/wallycore.jar
 endif # RUN_JAVA_TESTS
 
 $(JAVA_CLASSES) &: $(JAVA_CLASSES:.class=.java)
-	$(AM_V_at)$(JAVAC) -implicit:none -source $(JAVAC_TARGET) -target $(JAVAC_TARGET) -sourcepath $(sjs) $^
+	$(AM_V_at)$(JAVAC) -implicit:none $(JAVAC_TARGET_OPT) -sourcepath $(sjs) $^
 
 JAVA_TEST_OPT = --enable-native-access=ALL-UNNAMED
 JAVA_TEST = @LDPATH_VAR@=.libs $(JAVA) $(JAVA_TEST_OPT) -Djava.library.path=.libs -classpath $(sjs) com.blockstream.test.
