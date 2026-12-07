@@ -266,6 +266,25 @@ int wally_ec_private_key_bip341_tweak(
     return ret;
 }
 
+static bool ec_sig_check(uint32_t flags, const unsigned char *bytes, size_t bytes_len,
+                         const unsigned char *priv_key, const unsigned char *sig, size_t sig_len)
+{
+    const bool is_recoverable = flags & EC_FLAG_RECOVERABLE;
+    unsigned char pub_key[EC_PUBLIC_KEY_LEN], pub_rec[EC_PUBLIC_KEY_LEN];
+
+    /* TODO: pass is_recoverable to ecdsa_post_verify, check pubkey recovery there */
+    if (!ecdsa_post_verify(secp_ctx(), bytes, priv_key, sig + (is_recoverable ? 1 : 0)))
+        return false;
+    if (!is_recoverable)
+        return true;
+
+    return wally_ec_public_key_from_private_key(priv_key, EC_PRIVATE_KEY_LEN,
+                                                pub_key, sizeof(pub_key)) == WALLY_OK &&
+           wally_ec_sig_to_public_key(bytes, bytes_len, sig, sig_len,
+                                     pub_rec, sizeof(pub_rec)) == WALLY_OK &&
+           mem_is_equal(pub_key, pub_rec, sizeof(pub_key));
+}
+
 int wally_ec_sig_normalize(const unsigned char *sig, size_t sig_len,
                            unsigned char *bytes_out, size_t len)
 {
@@ -428,6 +447,11 @@ int wally_ec_sig_from_bytes_aux(const unsigned char *priv_key, size_t priv_key_l
                 /* Note the following assumes the key is compressed */
                 if (flags & EC_FLAG_RECOVERABLE)
                     bytes_out[0] = 27 + recid + 4;
+
+                if (!ec_sig_check(flags, bytes, bytes_len, priv_key, bytes_out, len)) {
+                    wally_clear(bytes_out, len);
+                    return WALLY_ERROR; /* Don't return sigs that fail to verify */
+                }
 
                 return WALLY_OK;
             }
@@ -778,6 +802,13 @@ int wally_s2c_sig_from_bytes(const unsigned char *priv_key, size_t priv_key_len,
 
     ok = secp256k1_ecdsa_signature_serialize_compact(ctx, bytes_out, &sig_secp) &&
          secp256k1_ecdsa_s2c_opening_serialize(ctx, s2c_opening_out, &opening_secp);
+
+    if (ok && !ecdsa_post_verify(ctx, bytes, priv_key, bytes_out)) {
+        wally_clear_2(&sig_secp, sizeof(sig_secp), &opening_secp, sizeof(opening_secp));
+        wally_clear(bytes_out, len);
+        wally_clear(s2c_opening_out, s2c_opening_out_len);
+        return WALLY_ERROR; /* Don't return sigs that fail to verify */
+    }
 
     wally_clear_2(&sig_secp, sizeof(sig_secp), &opening_secp, sizeof(opening_secp));
     return ok ? WALLY_OK : WALLY_EINVAL;

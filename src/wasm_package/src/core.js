@@ -41,20 +41,24 @@ types.String = {
 const _wally_free_string = Module.cwrap('wally_free_string', 'number', ['number'])
 
 // An array of UTF-8 null-terminated strings allocated by us and filled by the callee.
+// TODO: Assumes wasm32 and therefore 4 byte pointers
 types.StringArray = {
-    malloc_sized: n => {
-        const ptr = Module._malloc(n * 4) // wasm32 pointers are 4 bytes
-        if (ptr) Module.HEAPU32.fill(0, ptr / 4, ptr / 4 + n)
+    malloc_sized: array_size => {
+        if (!Number.isInteger(array_size) || array_size <= 0 ||
+            array_size > Math.floor(0xFFFFFFFF / 4))
+            throw new WallyError(WALLY_EINVAL, 'malloc_sized')
+        const ptr = Module._malloc(array_size * 4)
+        if (ptr) Module.HEAPU32.fill(0, ptr / 4, ptr / 4 + array_size)
         return ptr
     },
 
-    read_ptr_sized: (ptr, n) => Array.from(
-        { length: n }, (_, i) => Module.UTF8ToString(Module.getValue(ptr + i * 4, '*'))),
+    read_ptr_sized: (ptr, array_size) => Array.from(
+        { length: array_size }, (_, i) => Module.UTF8ToString(Module.getValue(ptr + i * 4, '*'))),
 
     // Frees every string (assuming the call didn't fail)
-    free_ptr: (ptr, n) => {
+    free_ptr: (ptr, array_size) => {
         if (!ptr) return
-        for (let i = 0; i < n; ++i)
+        for (let i = 0; i < array_size; ++i)
             _wally_free_string(Module.getValue(ptr + i * 4, '*'))
         Module._free(ptr)
     },
@@ -84,7 +88,12 @@ types.IntArray = (IntArrayType, heap, wrap=x=>x) => ({
         }
     },
 
-    malloc_sized: array_size => Module._malloc(array_size * IntArrayType.BYTES_PER_ELEMENT),
+    malloc_sized: array_size => {
+        if (!Number.isInteger(array_size) || array_size <= 0 ||
+            array_size > Math.floor(0xFFFFFFFF / IntArrayType.BYTES_PER_ELEMENT))
+            throw new WallyError(WALLY_EINVAL, 'malloc_sized')
+        return Module._malloc(array_size * IntArrayType.BYTES_PER_ELEMENT)
+    },
 
     read_ptr_sized: (ptr, array_size) => {
         const heap_offset = ptr / IntArrayType.BYTES_PER_ELEMENT

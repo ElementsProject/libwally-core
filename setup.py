@@ -62,7 +62,7 @@ if (USE_LIB == 'no' or not PKG_SECP256K1) and not os.path.exists('src/secp256k1/
     _call(['git', 'submodule', 'update', '--init', '--recursive'])
 
 CONFIGURE_ARGS = [
-    '--with-pic', '--enable-swig-python', '--enable-python-manylinux',
+    '--with-pic', '--enable-swig-python',
     '--disable-swig-java', '--disable-tests', '--disable-dependency-tracking'
 ]
 
@@ -184,7 +184,6 @@ kwargs = {
         'Development Status :: 5 - Production/Stable',
         'Intended Audience :: Developers',
         'Topic :: Software Development :: Libraries',
-        'License :: OSI Approved :: MIT License',
         'Programming Language :: Python :: 3',
     ],
     'keywords': [

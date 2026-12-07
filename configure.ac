@@ -365,11 +365,10 @@ AC_SUBST([libsecp256k1_LIBS])
 #
 # Python facilities
 #
-AC_ARG_ENABLE(python-manylinux,
-    AS_HELP_STRING([--enable-python-manylinux],[enable manylinux Python compatibility (default: no)]),
-    [python_manylinux=$enableval], [python_manylinux=no])
-AM_CONDITIONAL([PYTHON_MANYLINUX], [test "x$python_manylinux" = "xyes"])
-
+dnl We set the 'optional' flag here because manylinux cibuildwheel containers
+dnl don't include libpython*.so, and thus AX_PYTHON_DEVEL fails its final sanity
+dnl check. We actually don't link against libpython*.so anyway, so all we care
+dnl about is that we get a good value of $PYTHON_CPPFLAGS to pass to SWIG.
 AX_PYTHON_DEVEL([>= '3.9.0'], [true])
 AM_CONDITIONAL([HAVE_PYTHON], [test "x$ax_python_devel_found" = "xyes"])
 
@@ -392,10 +391,10 @@ AC_ARG_ENABLE(swig-python,
     [swig_python=$enableval], [swig_python=no])
 AM_CONDITIONAL([USE_SWIG_PYTHON], [test "x$swig_python" = "xyes"])
 
-AM_CONDITIONAL([RUN_PYTHON_TESTS], [test "$PYTHON" != "" -a "x$pythonexists" = "xyes"])
+AM_CONDITIONAL([RUN_PYTHON_TESTS], [test -n "$PYTHON"])
 
 if test "x$swig_python" = "xyes"; then
-    if test "x$pythonexists" != "xyes"; then
+    if test -z "$PYTHON_CPPFLAGS"; then
         AC_MSG_FAILURE([ERROR: No usable Python was found for swig-python])
     fi
     if test "x$elements_abi" = "xno"; then
@@ -497,12 +496,22 @@ if test "x$secp256k1_tests" = "xyes"; then
     secp256k1_test_opt="--enable-tests"
 fi
 
-# spelled out rather than left empty: secp warns "you should use --build" per empty arg
 secp_window_opt="--with-ecmult-window=15"
 secp_gen_kb_opt="--with-ecmult-gen-kb=86"
 if test "x$minimal" = "xyes"; then
     secp_window_opt="--with-ecmult-window=8"
     secp_gen_kb_opt="--with-ecmult-gen-kb=2"
+fi
+
+secp_generator_opt="--enable-module-generator"
+secp_rangeproof_opt="--enable-module-rangeproof"
+secp_surjectionproof_opt="--enable-module-surjectionproof"
+secp_whitelist_opt="--enable-module-whitelist"
+if test "x$elements" = "xno"; then
+    secp_generator_opt="--disable-module-generator"
+    secp_rangeproof_opt="--disable-module-rangeproof"
+    secp_surjectionproof_opt="--disable-module-surjectionproof"
+    secp_whitelist_opt="--disable-module-whitelist"
 fi
 
 if test x"$cross_compiling" = "xyes"; then
@@ -519,7 +528,7 @@ export LD
 export LDFLAGS
 
 AM_COND_IF([LINK_SYSTEM_SECP256K1], [], [
-	AX_SUBDIRS_CONFIGURE([src/secp256k1], [[--disable-shared], [--enable-static], [--with-pic], [--enable-experimental], [--enable-module-ecdh], [--enable-module-recovery], [--enable-module-extrakeys], [--enable-module-schnorrsig], [--enable-module-generator], [--enable-module-rangeproof], [--enable-module-surjectionproof], [--enable-module-whitelist], [--enable-module-ecdsa-s2c], [$secp256k1_test_opt], [$secp_window_opt], [$secp_gen_kb_opt], [--enable-exhaustive-tests=no], [--enable-benchmark=no], [--disable-dependency-tracking], [$secp_asm]])
+	AX_SUBDIRS_CONFIGURE([src/secp256k1], [[--disable-shared], [--enable-static], [--with-pic], [--enable-experimental], [--enable-module-ecdh], [--enable-module-recovery], [--enable-module-extrakeys], [--enable-module-schnorrsig], [$secp_generator_opt], [$secp_rangeproof_opt], [$secp_surjectionproof_opt], [$secp_whitelist_opt], [--enable-module-ecdsa-s2c], [$secp256k1_test_opt], [$secp_window_opt], [$secp_gen_kb_opt], [--enable-exhaustive-tests=no], [--enable-benchmark=no], [--disable-dependency-tracking], [$secp_asm]])
 ])
 
 AC_OUTPUT
