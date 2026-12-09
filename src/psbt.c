@@ -4250,8 +4250,8 @@ static int psbt_build_input(const struct wally_psbt_input *src,
         if (src->issuance_amount || src->inflation_keys || issuance_amount_commitment || inflation_keys_commitment)
             src_index |= WALLY_TX_ISSUANCE_FLAG;
 
-        if (src->pegin_amount || src->pegin_witness)
-            src_index |= WALLY_TX_PEGIN_FLAG;
+        if (src->pegin_witness)
+            src_index |= WALLY_TX_PEGIN_FLAG; /* Derived from pegin witness alone */
 
         /* FIXME: Pegin parameters need to be set for pegins to work */
         /* NOTE: This is an area of PSET that needs improvement */
