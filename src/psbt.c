@@ -3824,11 +3824,15 @@ static int merge_value_commitment(struct wally_map *dst_fields, uint64_t *dst_am
 }
 #endif /* BUILD_ELEMENTS */
 
-static int combine_input(struct wally_psbt_input *dst,
+static int combine_input(struct wally_psbt *psbt, size_t index,
                          const struct wally_psbt_input *src,
                          bool is_pset, bool for_clone)
 {
+    struct wally_psbt_input *dst = psbt_get_input(psbt, index);
     int ret;
+
+    if (!dst)
+        return WALLY_EINVAL;
 
     if (for_clone && mem_is_zero(dst->txhash, WALLY_TXHASH_LEN)) {
         memcpy(dst->txhash, src->txhash, WALLY_TXHASH_LEN);
@@ -3840,11 +3844,21 @@ static int combine_input(struct wally_psbt_input *dst,
     if (dst->sequence == WALLY_TX_SEQUENCE_FINAL)
         dst->sequence = src->sequence;
 
-    if ((ret = combine_txs(&dst->utxo, src->utxo)) != WALLY_OK)
-        return ret;
+    if (!dst->utxo && src->utxo) {
+        ret = wally_psbt_set_input_utxo(psbt, index, src->utxo);
+        if (ret != WALLY_OK)
+            return ret;
+    }
+
+#ifdef BUILD_ELEMENTS
+    if (is_pset && !dst->has_amount && src->has_amount) {
+        if ((ret = wally_psbt_input_set_amount(dst, src->amount)) != WALLY_OK)
+            return ret;
+    }
+#endif
 
     if (!dst->witness_utxo && src->witness_utxo) {
-        ret = wally_tx_output_clone_alloc(src->witness_utxo, &dst->witness_utxo);
+        ret = wally_psbt_set_input_witness_utxo(psbt, index, src->witness_utxo);
         if (ret != WALLY_OK)
             return ret;
     }
@@ -3881,11 +3895,6 @@ static int combine_input(struct wally_psbt_input *dst,
     if (ret == WALLY_OK && is_pset) {
 #ifdef BUILD_ELEMENTS
         uint32_t ft;
-        if (ret == WALLY_OK && !dst->has_amount && src->has_amount) {
-            dst->amount = src->amount;
-            dst->has_amount = 1u;
-        }
-
         if (ret == WALLY_OK)
             ret = merge_value_commitment(&dst->pset_fields, &dst->issuance_amount,
                                          &src->pset_fields, src->issuance_amount,
@@ -4082,7 +4091,7 @@ static int psbt_combine(struct wally_psbt *psbt, const struct wally_psbt *src,
     }
 
     for (i = 0; ret == WALLY_OK && i < psbt->num_inputs; ++i)
-        ret = combine_input(&psbt->inputs[i], &src->inputs[i], is_pset, for_clone);
+        ret = combine_input(psbt, i, &src->inputs[i], is_pset, for_clone);
 
     for (i = 0; ret == WALLY_OK && i < psbt->num_outputs; ++i)
         ret = combine_output(&psbt->outputs[i], &src->outputs[i], is_pset, for_clone);
@@ -4557,6 +4566,8 @@ int wally_psbt_clone_alloc(const struct wally_psbt *psbt, uint32_t flags,
                               psbt->inputs_allocation_len,
                               psbt->outputs_allocation_len,
                               output);
+    if (ret == WALLY_OK && psbt->tx)
+        ret = tx_clone_alloc(psbt->tx, &(*output)->tx);
     if (ret == WALLY_OK) {
         (*output)->tx_version = psbt->tx_version;
         psbt_claim_allocated_inputs(*output, psbt->num_inputs, psbt->num_outputs);
@@ -4565,13 +4576,10 @@ int wally_psbt_clone_alloc(const struct wally_psbt *psbt, uint32_t flags,
         (*output)->pset_modifiable_flags = 0;
 #endif
         ret = psbt_combine(*output, psbt, !!is_pset, true);
-
-        if (ret == WALLY_OK && psbt->tx)
-            ret = tx_clone_alloc(psbt->tx, &(*output)->tx);
-        if (ret != WALLY_OK) {
-            wally_psbt_free(*output);
-            *output = NULL;
-        }
+    }
+    if (ret != WALLY_OK) {
+        wally_psbt_free(*output);
+        *output = NULL;
     }
     return ret;
 }
