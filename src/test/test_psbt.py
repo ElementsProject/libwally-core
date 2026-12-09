@@ -1,3 +1,4 @@
+import base64
 import json
 import unittest
 from util import *
@@ -727,6 +728,26 @@ class PSBTTests(unittest.TestCase):
             ret = malloc_fail_loop(lambda: wally_psbt_from_base64(case['psbt'], 0, psbt))
             self.assertEqual(ret, WALLY_OK) # Parsed without failing
             wally_psbt_free(psbt)
+
+    def test_psbt_map_item_limit(self):
+        """Test that a PSBT with too many unknown map items fails to parse"""
+        raw = base64.b64decode(JSON['valid'][0]['psbt'])
+        def with_unknowns(n):
+            # Prepend n unknown global entries: key type 0x10, unique 2-byte suffix, empty value
+            entries = b''.join(b'\x03\x10' + i.to_bytes(2, 'big') + b'\x00' for i in range(n))
+            return raw[:5] + entries + raw[5:]
+        for n, expected in ((1000, WALLY_OK), (1001, WALLY_EINVAL)):
+            buf = with_unknowns(n)
+            psbt = pointer(wally_psbt())
+            self.assertEqual(wally_psbt_from_bytes(buf, len(buf), 0, psbt), expected)
+            wally_psbt_free(psbt)
+
+        # Repeated unknown keys are rejected
+        dup = b'\x03\x10\x00\x01\x00' * 2 # Same unknown key twice
+        buf = raw[:5] + dup + raw[5:]
+        ret = wally_psbt_from_bytes(buf, len(buf), 0, pointer(wally_psbt()))
+        self.assertEqual(ret, WALLY_EINVAL)
+
 
 if __name__ == '__main__':
     unittest.main()

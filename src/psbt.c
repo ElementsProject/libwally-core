@@ -25,6 +25,9 @@
  *   when we do so.
  */
 
+/* Max allowed item count for each internal map when parsing */
+#define PSBT_MAX_MAP_ITEMS 1000u
+
 /* All allowed flags for wally_psbt_get_id() */
 #define PSBT_ID_ALL_FLAGS (WALLY_PSBT_ID_AS_V2 | WALLY_PSBT_ID_USE_LOCKTIME)
 
@@ -2201,15 +2204,25 @@ static int pull_output_varbuf(const unsigned char **cursor, size_t *max,
     return val_len ? set_fn(output, val, val_len) : WALLY_OK;
 }
 
+static int map_add_capped(struct wally_map *map_in, size_t max_items,
+                          const unsigned char *key, size_t key_len,
+                          const unsigned char *val, size_t val_len)
+{
+    if (map_in->num_items >= max_items)
+        return WALLY_EINVAL; /* Unsupported number of map items */
+    return map_add(map_in, key, key_len, val, val_len, false, false);
+}
+
 static int pull_map_item(const unsigned char **cursor, size_t *max,
                          const unsigned char *key, size_t key_len,
-                         struct wally_map *map_in)
+                         size_t max_items, struct wally_map *map_in)
 {
     const unsigned char *val;
     size_t val_len;
 
     pull_varlength_buff(cursor, max, &val, &val_len);
-    return map_add(map_in, key, key_len, val_len ? val : NULL, val_len, false, false);
+    return map_add_capped(map_in, max_items, key, key_len,
+                          val_len ? val : NULL, val_len);
 }
 
 static int pull_preimage(const unsigned char **cursor, size_t *max,
@@ -2220,6 +2233,8 @@ static int pull_preimage(const unsigned char **cursor, size_t *max,
     size_t val_len;
 
     pull_varlength_buff(cursor, max, &val, &val_len);
+    if (map_in->num_items >= PSBT_MAX_MAP_ITEMS)
+        return WALLY_EINVAL; /* Unsupported number of map items */
     return map_add_preimage_and_hash(map_in, key, key_len, val, val_len, type, false);
 }
 
@@ -2310,8 +2325,8 @@ static int pull_unknown_key_value(const unsigned char **cursor, size_t *max,
                                   const unsigned char *pre_key,
                                   struct wally_map *unknowns)
 {
-    const unsigned char *key, *val;
-    size_t key_len, val_len;
+    const unsigned char *key;
+    size_t key_len;
 
     /* If we've already failed, it's invalid */
     if (!*cursor)
@@ -2322,9 +2337,8 @@ static int pull_unknown_key_value(const unsigned char **cursor, size_t *max,
     *cursor = pre_key;
 
     pull_varlength_buff(cursor, max, &key, &key_len);
-    pull_varlength_buff(cursor, max, &val, &val_len);
-    return map_add(unknowns, key, key_len, val_len ? val : NULL, val_len,
-                   false, false);
+    return pull_map_item(cursor, max, key, key_len,
+                         PSBT_MAX_MAP_ITEMS, unknowns);
 }
 
 static uint64_t pull_field_type(const unsigned char **cursor, size_t *max,
@@ -2364,7 +2378,8 @@ static int pull_taproot_leaf_signature(const unsigned char **cursor, size_t *max
     pull_varlength_buff(cursor, max, &val, &val_len);
     if (!val || (val_len != 64u && val_len != 65))
         return WALLY_EINVAL; /* Invalid signature length */
-    return map_add(leaf_sigs, xonly_hash, 64u, val, val_len, false, false);
+    return map_add_capped(leaf_sigs, PSBT_MAX_MAP_ITEMS,
+                          xonly_hash, 64u, val, val_len);
 }
 
 static int pull_taproot_leaf_script(const unsigned char **cursor, size_t *max,
@@ -2383,7 +2398,8 @@ static int pull_taproot_leaf_script(const unsigned char **cursor, size_t *max,
     if (!val || !val_len)
         return WALLY_EINVAL;
 
-    return map_add(leaf_scripts, ctrl, ctrl_len, val, val_len, false, false);
+    return map_add_capped(leaf_scripts, PSBT_MAX_MAP_ITEMS,
+                          ctrl, ctrl_len, val, val_len);
 }
 
 static int pull_taproot_derivation(const unsigned char **cursor, size_t *max,
@@ -2409,10 +2425,11 @@ static int pull_taproot_derivation(const unsigned char **cursor, size_t *max,
     if (val_len < sizeof(uint32_t) || val_len % sizeof(uint32_t))
         return WALLY_EINVAL; /* Invalid fingerprint + path */
 
-    ret = map_add(leaf_hashes, xonly, xonly_len,
-                  hashes_len ? hashes : NULL, hashes_len, false, false);
+    ret = map_add_capped(leaf_hashes, PSBT_MAX_MAP_ITEMS, xonly, xonly_len,
+                         hashes_len ? hashes : NULL, hashes_len);
     if (ret == WALLY_OK) {
-        ret = map_add(leaf_paths, xonly, xonly_len, val, val_len, false, false);
+        ret = map_add_capped(leaf_paths, PSBT_MAX_MAP_ITEMS,
+                             xonly, xonly_len, val, val_len);
         if (ret == WALLY_OK) {
             pull_skip(&val, &val_len, val_len);
             subfield_nomore_end(cursor, max, val, val_len);
@@ -2502,13 +2519,15 @@ static int pull_psbt_input(struct wally_psbt *psbt,
                 ret = pull_tx_output(cursor, max, is_pset, &result->witness_utxo);
                 break;
             case PSBT_IN_PARTIAL_SIG:
-                ret = pull_map_item(cursor, max, key, key_len, &result->signatures);
+                ret = pull_map_item(cursor, max, key, key_len,
+                                    PSBT_MAX_MAP_ITEMS, &result->signatures);
                 break;
             case PSBT_IN_SIGHASH_TYPE:
                 result->sighash = pull_le32_subfield(cursor, max);
                 break;
             case PSBT_IN_BIP32_DERIVATION:
-                ret = pull_map_item(cursor, max, key, key_len, &result->keypaths);
+                ret = pull_map_item(cursor, max, key, key_len,
+                                    PSBT_MAX_MAP_ITEMS, &result->keypaths);
                 break;
             case PSBT_IN_FINAL_SCRIPTWITNESS:
                 ret = pull_witness(cursor, max, &result->final_witness, true);
@@ -2718,7 +2737,8 @@ static int pull_psbt_output(const struct wally_psbt *psbt,
 
             switch (field_type) {
             case PSBT_OUT_BIP32_DERIVATION:
-                ret = pull_map_item(cursor, max, key, key_len, &result->keypaths);
+                ret = pull_map_item(cursor, max, key, key_len,
+                                    PSBT_MAX_MAP_ITEMS, &result->keypaths);
                 break;
             case PSBT_OUT_AMOUNT: {
                 const uint64_t amount = pull_le64_subfield(cursor, max);
@@ -2887,7 +2907,8 @@ int wally_psbt_from_bytes(const unsigned char *bytes, size_t len,
                     wally_tx_free(tx);
                 break;
             case PSBT_GLOBAL_XPUB:
-                ret = pull_map_item(cursor, max, key, key_len, &(*output)->global_xpubs);
+                ret = pull_map_item(cursor, max, key, key_len,
+                                    PSBT_MAX_MAP_ITEMS, &(*output)->global_xpubs);
                 break;
             case PSBT_GLOBAL_VERSION:
                 (*output)->version = pull_le32_subfield(cursor, max);
@@ -2919,7 +2940,8 @@ int wally_psbt_from_bytes(const unsigned char *bytes, size_t len,
 
                 /* Work around an elements bug with scalars */
                 pull_varlength_buff(cursor, max, &workaround, &workaround_len);
-                ret = map_add(&(*output)->global_scalars, key, key_len, NULL, 0, false, false);
+                ret = map_add_capped(&(*output)->global_scalars, PSBT_MAX_MAP_ITEMS,
+                                     key, key_len, NULL, 0);
                 break;
             }
             case PSET_FT(PSET_GLOBAL_TX_MODIFIABLE):
