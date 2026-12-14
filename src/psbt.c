@@ -5433,7 +5433,7 @@ int wally_psbt_finalize_input(struct wally_psbt *psbt, size_t index, uint32_t fl
 
     if (input->final_witness ||
         wally_map_get_integer(&input->psbt_fields, PSBT_IN_FINAL_SCRIPTSIG))
-        goto done; /* Already finalized */
+        return WALLY_OK; /* Already finalized: dont clear finalization data */
 
     /* Note that if we supply the non-witness utxo tx field (tx) for
      * witness inputs also, we'll need a different way to signal
@@ -5496,7 +5496,6 @@ int wally_psbt_finalize_input(struct wally_psbt *psbt, size_t index, uint32_t fl
         return WALLY_OK; /* Unhandled script type  */
     }
 
-done:
     if (!(flags & WALLY_PSBT_FINALIZE_NO_CLEAR)) {
         /* Clear non-final things */
         wally_map_remove_integer(&input->psbt_fields, PSBT_IN_REDEEM_SCRIPT);
