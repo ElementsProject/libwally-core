@@ -3697,6 +3697,53 @@ static int combine_map_if_empty(struct wally_map *dst, const struct wally_map *s
     return WALLY_OK;
 }
 
+/* Add leaf hashes for a taproot key, keeping any the key already has */
+static int combine_leaf_hashes(struct wally_map *dst,
+                               const unsigned char *key, size_t key_len,
+                               const unsigned char *hashes, size_t hashes_len)
+{
+    const struct wally_map_item *item = wally_map_get(dst, key, key_len);
+    unsigned char *combined;
+    size_t combined_len, i, j;
+    int ret;
+
+    if (!item)
+        return wally_map_merkle_path_add(dst, key, key_len, hashes, hashes_len);
+    if (!hashes_len)
+        return WALLY_OK; /* Nothing to add */
+
+    if (!(combined = wally_malloc(item->value_len + hashes_len)))
+        return WALLY_ENOMEM;
+    combined_len = item->value_len;
+    if (combined_len)
+        memcpy(combined, item->value, combined_len);
+    for (i = 0; i < hashes_len; i += SHA256_LEN) {
+        for (j = 0; j < combined_len; j += SHA256_LEN)
+            if (!memcmp(combined + j, hashes + i, SHA256_LEN))
+                break;
+        if (j == combined_len) {
+            memcpy(combined + combined_len, hashes + i, SHA256_LEN);
+            combined_len += SHA256_LEN;
+        }
+    }
+    ret = wally_map_replace(dst, key, key_len, combined, combined_len);
+    wally_free(combined);
+    return ret;
+}
+
+static int combine_taproot_keypaths(struct wally_map *dst_paths, struct wally_map *dst_hashes,
+                                    const struct wally_map *src_paths,
+                                    const struct wally_map *src_hashes)
+{
+    int ret = wally_map_combine(dst_paths, src_paths);
+    for (size_t i = 0; ret == WALLY_OK && i < src_hashes->num_items; ++i) {
+        const struct wally_map_item *item = src_hashes->items + i;
+        ret = combine_leaf_hashes(dst_hashes, item->key, item->key_len,
+                                  item->value, item->value_len);
+    }
+    return ret;
+}
+
 #ifdef BUILD_ELEMENTS
 static int combine_map_item(struct wally_map *dst, const struct wally_map *src, uint32_t ft)
 {
@@ -3784,16 +3831,12 @@ static int combine_input(struct wally_psbt_input *dst,
         return ret;
     if ((ret = wally_map_combine(&dst->psbt_fields, &src->psbt_fields)) != WALLY_OK)
         return ret;
-    if ((ret = combine_map_if_empty(&dst->taproot_leaf_signatures, &src->taproot_leaf_signatures)) != WALLY_OK)
+    if ((ret = wally_map_combine(&dst->taproot_leaf_signatures, &src->taproot_leaf_signatures)) != WALLY_OK)
         return ret;
-    if ((ret = combine_map_if_empty(&dst->taproot_leaf_scripts, &src->taproot_leaf_scripts)) != WALLY_OK)
+    if ((ret = wally_map_combine(&dst->taproot_leaf_scripts, &src->taproot_leaf_scripts)) != WALLY_OK)
         return ret;
-    if (!dst->taproot_leaf_hashes.num_items && !dst->taproot_leaf_paths.num_items &&
-        src->taproot_leaf_hashes.num_items && src->taproot_leaf_paths.num_items) {
-        ret = wally_map_combine(&dst->taproot_leaf_hashes, &src->taproot_leaf_hashes);
-        if (ret == WALLY_OK)
-            ret = wally_map_combine(&dst->taproot_leaf_paths, &src->taproot_leaf_paths);
-    }
+    ret = combine_taproot_keypaths(&dst->taproot_leaf_paths, &dst->taproot_leaf_hashes,
+                                   &src->taproot_leaf_paths, &src->taproot_leaf_hashes);
     if (ret == WALLY_OK && is_pset) {
 #ifdef BUILD_ELEMENTS
         uint32_t ft;
@@ -3887,14 +3930,9 @@ static int combine_output(struct wally_psbt_output *dst,
         ret = wally_map_combine(&dst->psbt_fields, &src->psbt_fields);
     if (ret == WALLY_OK)
         ret = combine_map_if_empty(&dst->taproot_tree, &src->taproot_tree);
-
-    if (ret == WALLY_OK &&
-        !dst->taproot_leaf_hashes.num_items && !dst->taproot_leaf_paths.num_items &&
-        src->taproot_leaf_hashes.num_items && src->taproot_leaf_paths.num_items) {
-        ret = wally_map_combine(&dst->taproot_leaf_hashes, &src->taproot_leaf_hashes);
-        if (ret == WALLY_OK)
-            ret = wally_map_combine(&dst->taproot_leaf_paths, &src->taproot_leaf_paths);
-    }
+    if (ret == WALLY_OK)
+        ret = combine_taproot_keypaths(&dst->taproot_leaf_paths, &dst->taproot_leaf_hashes,
+                                       &src->taproot_leaf_paths, &src->taproot_leaf_hashes);
 
 #ifdef BUILD_ELEMENTS
     if (ret == WALLY_OK && is_pset) {
@@ -4057,7 +4095,6 @@ static int psbt_combine_sigs(struct wally_psbt *psbt, const struct wally_psbt *s
         struct wally_psbt_input *dst_p = psbt->inputs + i;
         const struct wally_psbt_input *src_p = src->inputs + i;
         const struct wally_map_item *key_sig = NULL;
-        const bool have_leaf_sigs = dst_p->taproot_leaf_signatures.num_items != 0;
 
         ret = wally_map_combine(&dst_p->signatures, &src_p->signatures);
         if (ret == WALLY_OK) {
@@ -4067,8 +4104,8 @@ static int psbt_combine_sigs(struct wally_psbt *psbt, const struct wally_psbt *s
                                             key_sig->value, key_sig->value_len);
         }
         if (ret == WALLY_OK)
-            ret = combine_map_if_empty(&dst_p->taproot_leaf_signatures,
-                                       &src_p->taproot_leaf_signatures);
+            ret = wally_map_combine(&dst_p->taproot_leaf_signatures,
+                                    &src_p->taproot_leaf_signatures);
         if (ret == WALLY_OK) {
             /* Update the modifiable flags for the signatures added */
             const struct wally_map *m = &src_p->signatures;
@@ -4079,7 +4116,7 @@ static int psbt_combine_sigs(struct wally_psbt *psbt, const struct wally_psbt *s
                 psbt_signature_added(psbt, taproot_sig_sighash(key_sig->value,
                                                                key_sig->value_len));
             m = &src_p->taproot_leaf_signatures;
-            for (size_t j = 0; !have_leaf_sigs && j < m->num_items; ++j)
+            for (size_t j = 0; j < m->num_items; ++j)
                 psbt_signature_added(psbt, taproot_sig_sighash(m->items[j].value,
                                                                m->items[j].value_len));
         }
