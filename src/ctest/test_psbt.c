@@ -2,7 +2,9 @@
 
 #include <wally_address.h>
 #include <wally_crypto.h>
+#include <wally_elements.h>
 #include <wally_psbt.h>
+#include <wally_psbt_members.h>
 #include <wally_script.h>
 #include <stdbool.h>
 #include <stdlib.h>
@@ -19,6 +21,8 @@
 #pragma GCC diagnostic ignored "-Wformat-nonliteral"
 #endif
 
+static void fail(const char *fmt, ...) __attribute__((noreturn, format(printf, 1, 2)));
+
 static void fail(const char *fmt, ...)
 {
     va_list args;
@@ -29,11 +33,120 @@ static void fail(const char *fmt, ...)
     abort();
 }
 
-static void change_version(struct wally_psbt* psbt, uint32_t version, const char* base64_in)
+static struct wally_psbt *checked_clone(const struct wally_psbt *src)
+{
+    struct wally_psbt *psbt;
+    if (wally_psbt_clone_alloc(src, 0, &psbt) != WALLY_OK)
+        fail("clone failed");
+    return psbt;
+}
+
+static void change_version(struct wally_psbt* psbt, uint32_t version)
 {
     int ret = wally_psbt_set_version(psbt, 0, version);
     if (ret != WALLY_OK)
-        fail("psbt set version to %u returned %d for %s", version, ret, base64_in);
+        fail("set_version failed");
+}
+
+/* Serialize and parse back, optionally match base64 and return it */
+static void round_trip(const struct wally_psbt *psbt, const char *b64,
+                       struct wally_psbt **check)
+{
+    struct wally_psbt *parsed;
+    char *base64;
+
+    if (wally_psbt_to_base64(psbt, 0, &base64))
+        fail("to_base64 failed");
+    if (b64 && strcmp(base64, b64))
+        fail("serialized psbt does not match");
+    if (wally_psbt_from_base64(base64, 0, &parsed))
+        fail("from_base64 failed");
+    wally_free_string(base64);
+    if (check)
+        *check = parsed;
+    else
+        wally_psbt_free(parsed);
+}
+
+static void test_clone_and_combine(const struct wally_psbt *psbt, const char *base64_in,
+                                   bool is_pset, bool roundtrip)
+{
+    struct wally_psbt *psbt_clone;
+
+    if (wally_psbt_from_base64(base64_in, 0, &psbt_clone) != WALLY_OK)
+        fail("Failed to parse clone");
+
+    if (!is_pset) {
+        /* FIXME: combine for elements */
+        /* Combining with a copy of ourselves should be a no-op */
+        if (wally_psbt_combine(psbt_clone, psbt) != WALLY_OK)
+            fail("combine failed");
+        round_trip(psbt_clone, roundtrip ? base64_in : NULL, NULL);
+    }
+
+    wally_psbt_free(psbt_clone);
+
+    /* Cloning should return an identical copy */
+    psbt_clone = checked_clone(psbt);
+    round_trip(psbt_clone, roundtrip ? base64_in : NULL, NULL);
+    wally_psbt_free(psbt_clone);
+}
+
+/* Round-trip a psbt through the other versions it supports */
+static void test_change_version(const struct wally_psbt *psbt, const char *base64_in,
+                                bool roundtrip)
+{
+    struct wally_psbt *psbt_clone = checked_clone(psbt);
+
+    if (psbt->version == WALLY_PSBT_VERSION_0) {
+        /* V0 -> V2 -> V0 */
+        /* We have to save and restore the tx version as v1 txs
+         * are upgraded to v2 when the PSBT is upgraded */
+        uint32_t tx_version = psbt_clone->tx->version;
+        change_version(psbt_clone, WALLY_PSBT_VERSION_2);
+        change_version(psbt_clone, WALLY_PSBT_VERSION_0);
+        psbt_clone->tx->version = tx_version;
+        /* Likewise, the upgrade masks out-of-range prevout indices */
+        for (size_t j = 0; j < psbt->tx->num_inputs; ++j)
+            psbt_clone->tx->inputs[j].index = psbt->tx->inputs[j].index;
+    } else if (psbt->version == WALLY_PSBT_VERSION_2) {
+        /* V2 -> V0 -> V2 */
+        bool has_per_input_lock = false;
+        for (size_t j = 0; !has_per_input_lock && j < psbt->num_inputs; ++j) {
+            has_per_input_lock |= psbt->inputs[j].required_locktime != 0;
+            has_per_input_lock |= psbt->inputs[j].required_lockheight != 0;
+        }
+        if (has_per_input_lock) {
+            /* Round-tripping loses per-input timelock information, so
+             * skip round-tripping in this case */
+        } else {
+            struct wally_psbt *parsed;
+            change_version(psbt_clone, WALLY_PSBT_VERSION_0);
+            /* The downgraded PSBT must be combinable with a parsed copy */
+            round_trip(psbt_clone, NULL, &parsed);
+            if (wally_psbt_combine(psbt_clone, parsed) != WALLY_OK ||
+                wally_psbt_combine(parsed, psbt_clone) != WALLY_OK)
+                fail("Failed to combine a downgraded psbt");
+            wally_psbt_free(parsed);
+            change_version(psbt_clone, WALLY_PSBT_VERSION_2);
+            if (psbt->has_fallback_locktime && psbt->fallback_locktime == 0) {
+                /* Its possible to redundantly set the fallback locktime
+                 * to its default value of zero. In this case the
+                 * roundtripped psbt will not have a fallback locktime,
+                 * so set it here to allow the check below to pass */
+                psbt_clone->has_fallback_locktime = true;
+            }
+            /* Tx modifiable flags are not round-tripped, since v0 has
+             * no concept of non-modifiability */
+            psbt_clone->tx_modifiable_flags = psbt->tx_modifiable_flags;
+        }
+    } else {
+        fail("Unknown psbt version %d in %s", psbt->version, base64_in);
+    }
+
+    /* Still should match */
+    round_trip(psbt_clone, roundtrip ? base64_in : NULL, NULL);
+    wally_psbt_free(psbt_clone);
 }
 
 /* A v0 PSBT spending a p2wpkh input that SIGNER_WIF can sign */
@@ -51,7 +164,7 @@ static struct wally_psbt *signer_psbt(uint32_t version, uint32_t sighash)
     if (wally_psbt_from_base64(SIGNER_PSBT, 0, &psbt) != WALLY_OK)
         fail("Failed to parse signer psbt");
     if (version != WALLY_PSBT_VERSION_0)
-        change_version(psbt, version, SIGNER_PSBT);
+        change_version(psbt, version);
     if (sighash && wally_psbt_input_set_sighash(&psbt->inputs[0], sighash) != WALLY_OK)
         fail("Failed to set sighash 0x%x", sighash);
     return psbt;
@@ -65,8 +178,8 @@ static void check_input_prevout_setters(const struct wally_psbt *psbt_in)
     struct wally_tx *utxo;
 
     /* Test on a clone so the caller's PSBT is left untouched */
-    if (wally_psbt_clone_alloc(psbt_in, 0, &psbt) != WALLY_OK ||
-        psbt->version != WALLY_PSBT_VERSION_2 || !psbt->num_inputs || !psbt->inputs[0].utxo)
+    psbt = checked_clone(psbt_in);
+    if (psbt->version != WALLY_PSBT_VERSION_2 || !psbt->num_inputs || !psbt->inputs[0].utxo)
         fail("Invalid psbt passed to the prevout setter test");
     in = &psbt->inputs[0];
 
@@ -98,11 +211,8 @@ static void check_input_prevout_setters(const struct wally_psbt *psbt_in)
         wally_psbt_input_set_utxo(in, utxo) != WALLY_EINVAL || in->utxo)
         fail("Set a utxo without the output the input spends");
 
-    /* The output index is validated even when no previous txid is set: an
-     * input with no txid must not accept a utxo lacking its output.
-     */
-    if (wally_psbt_input_set_previous_txid(in, NULL, 0) != WALLY_OK ||
-        memcmp(in->txhash, zero, sizeof(zero)))
+    /* Output index is validated independently of previous txid */
+    if (wally_psbt_input_set_previous_txid(in, NULL, 0) != WALLY_OK)
         fail("Failed to clear the previous txid");
     if (wally_psbt_input_set_utxo(in, utxo) != WALLY_EINVAL || in->utxo)
         fail("Set a utxo without the output the input spends (unset txid)");
@@ -114,6 +224,16 @@ static void check_input_prevout_setters(const struct wally_psbt *psbt_in)
         fail("Failed to set a utxo on an input with no previous txid");
     if (wally_psbt_input_set_utxo(in, NULL) != WALLY_OK)
         fail("Failed to un-set the utxo");
+
+    /* PSBT-level setter fills in an empty previous txid from the utxo */
+    if (wally_psbt_input_set_output_index(in, utxo->num_outputs) != WALLY_OK ||
+        wally_psbt_set_input_utxo(psbt, 0, utxo) != WALLY_EINVAL ||
+        in->utxo || memcmp(in->txhash, zero, sizeof(zero)))
+        fail("A rejected utxo changed the input");
+    if (wally_psbt_input_set_output_index(in, 0) != WALLY_OK ||
+        wally_psbt_set_input_utxo(psbt, 0, utxo) != WALLY_OK ||
+        !in->utxo || memcmp(in->txhash, txid, sizeof(txid)))
+        fail("Failed to fill the previous txid from the utxo");
 
     wally_tx_free(utxo);
     wally_psbt_free(psbt);
@@ -178,8 +298,8 @@ static void check_signer_modifiable_flags(void)
             fail("sighash 0x%x: combining the signed PSBT gave flags 0x%x",
                  cases[i].sighash, combined->tx_modifiable_flags);
         wally_psbt_free(combined);
-        if (wally_psbt_clone_alloc(psbt, 0, &clone) != WALLY_OK ||
-            clone->tx_modifiable_flags != cases[i].flags)
+        clone = checked_clone(psbt);
+        if (clone->tx_modifiable_flags != cases[i].flags)
             fail("sighash 0x%x: cloning gave flags 0x%x",
                  cases[i].sighash, clone->tx_modifiable_flags);
         combined = signer_psbt(WALLY_PSBT_VERSION_2, cases[i].sighash);
@@ -324,10 +444,190 @@ static void check_finalize_legacy_multisig(void)
     wally_bzero(priv_keys, sizeof(priv_keys));
 }
 
+#ifdef BUILD_ELEMENTS
+static void check_explicit_fields(const struct wally_psbt *psbt_in)
+{
+    /* The setters only require a non-empty proof and a 32 byte asset tag */
+    static const unsigned char proof[] = { 0x01, 0x02 };
+    static const unsigned char asset[SHA256_LEN] = { 0xaa };
+    static const struct {
+        const char *name;
+        int (*set)(struct wally_psbt_input *, const unsigned char *, size_t);
+        int (*clear)(struct wally_psbt_input *);
+        const unsigned char *value;
+        size_t value_len;
+    } fields[] = {
+        { "value proof", wally_psbt_input_set_amount_rangeproof,
+          wally_psbt_input_clear_amount_rangeproof, proof, sizeof(proof) },
+        { "asset", wally_psbt_input_set_asset,
+          wally_psbt_input_clear_asset, asset, sizeof(asset) },
+        { "asset proof", wally_psbt_input_set_asset_surjectionproof,
+          wally_psbt_input_clear_asset_surjectionproof, proof, sizeof(proof) },
+    };
+    struct wally_psbt *psbt = checked_clone(psbt_in);
+    struct wally_psbt_input *in = &psbt->inputs[0];
+    unsigned char *clean = NULL, *bytes = NULL;
+    size_t i, len, written;
+
+    /* Clearing one of explicit field + proof clears the other one */
+    if (wally_psbt_input_set_amount(in, 1000) != WALLY_OK)
+        fail("pset input must have a confidential UTXO amount");
+    if (wally_psbt_input_set_amount_rangeproof(in, proof, sizeof(proof)) ||
+        wally_psbt_input_clear_amount_rangeproof(in) || in->has_amount ||
+        wally_psbt_input_get_amount_rangeproof_len(in, &written) || written)
+        fail("Clear amount proof left amount");
+    if (wally_psbt_input_set_asset(in, asset, sizeof(asset)) ||
+        wally_psbt_input_set_asset_surjectionproof(in, proof, sizeof(proof)) ||
+        wally_psbt_input_clear_asset(in) ||
+        wally_psbt_input_get_asset_len(in, &written) || written ||
+        wally_psbt_input_get_asset_surjectionproof_len(in, &written) || written)
+        fail("clear asset left asset proof");
+    if (wally_psbt_input_set_asset(in, asset, sizeof(asset)) ||
+        wally_psbt_input_set_asset_surjectionproof(in, proof, sizeof(proof)) ||
+        wally_psbt_input_clear_asset_surjectionproof(in) ||
+        wally_psbt_input_get_asset_len(in, &written) || written ||
+        wally_psbt_input_get_asset_surjectionproof_len(in, &written) || written)
+        fail("clear asset proof left asset");
+
+    /* Setting to (NULL, 0) behaves exactly like clearing */
+    if (wally_psbt_input_set_amount(in, 1000) ||
+        wally_psbt_input_set_amount_rangeproof(in, proof, sizeof(proof)) ||
+        wally_psbt_input_set_amount_rangeproof(in, NULL, 0) || in->has_amount ||
+        wally_psbt_input_get_amount_rangeproof_len(in, &written) || written)
+        fail("NULL amount proof left amount");
+    if (wally_psbt_input_set_asset(in, asset, sizeof(asset)) ||
+        wally_psbt_input_set_asset_surjectionproof(in, proof, sizeof(proof)) ||
+        wally_psbt_input_set_asset(in, NULL, 0) ||
+        wally_psbt_input_get_asset_len(in, &written) || written ||
+        wally_psbt_input_get_asset_surjectionproof_len(in, &written) || written)
+        fail("NULL asset proof left asset");
+
+    /* Serializing drops a lone field instead of writing it,
+     * so that the result can always be parsed back in */
+    wally_psbt_input_clear_amount_rangeproof(in);
+    wally_psbt_input_clear_asset_surjectionproof(in);
+    if (wally_psbt_get_length(psbt, 0, &len) != WALLY_OK ||
+        !(clean = malloc(len)) || !(bytes = malloc(len)) ||
+        wally_psbt_to_bytes(psbt, 0, clean, len, &written) != WALLY_OK ||
+        written != len)
+        fail("Failed to serialize a pset with no explicit fields");
+    for (i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i) {
+        if (fields[i].set(in, fields[i].value, fields[i].value_len) != WALLY_OK)
+            fail("Failed to set %s", fields[i].name);
+        if (wally_psbt_to_bytes(psbt, 0, bytes, len, &written) != WALLY_OK ||
+            written != len || memcmp(bytes, clean, len))
+            fail("Serialized %s without paired field", fields[i].name);
+        fields[i].clear(in);
+    }
+
+    /* Explicit amount is dropped the same way when its proof is missing */
+    if (wally_psbt_input_set_amount(in, 1000) != WALLY_OK ||
+        wally_psbt_to_bytes(psbt, 0, bytes, len, &written) != WALLY_OK ||
+        written != len || memcmp(bytes, clean, len))
+        fail("Serialized explicit amount without amount proof");
+    wally_psbt_input_clear_amount_rangeproof(in);
+
+    wally_psbt_free(psbt);
+    free(clean);
+    free(bytes);
+}
+
+static void check_explicit_utxo(const struct wally_psbt *psbt_in)
+{
+    struct wally_psbt *psbt, *src = NULL, *check = NULL;
+    struct wally_psbt_input *in;
+    struct wally_tx_output *witness_utxo;
+    size_t proof_len;
+    char *base64 = NULL;
+
+    psbt = checked_clone(psbt_in);
+    in = &psbt->inputs[0];
+
+    if (!in->has_amount ||
+        wally_psbt_input_get_amount_rangeproof_len(in, &proof_len) != WALLY_OK ||
+        !proof_len)
+        fail("Test pset input must have an explicit amount and proof");
+
+    wally_tx_output_clone_alloc(in->witness_utxo, &witness_utxo);
+
+    /* Set an incorrect explicit amount for the input */
+    if (wally_psbt_input_set_amount(in, in->amount + 1) != WALLY_OK)
+        fail("Failed to set explicit amount");
+    /* Explicit amount proof is now invalid, so serialization must fail.
+     * get_length() succeeds as it doesn't check proofs (by design) */
+    if (wally_psbt_get_length(psbt, 0, &proof_len) != WALLY_OK ||
+        wally_psbt_to_base64(psbt, 0, &base64) != WALLY_EINVAL || base64)
+        fail("Serialized invalid proof");
+    /* Witness UTXO can always be cleared, regardless of proof state */
+    if (wally_psbt_input_set_witness_utxo(in, NULL) != WALLY_OK)
+        fail("Failed to clear witness utxo");
+    /* Setting witness UTXO requires the proof to be valid against it */
+    if (wally_psbt_input_set_witness_utxo(in, witness_utxo) != WALLY_EINVAL)
+        fail("Allowed witness utxo with invalid proof");
+    /* Setting non-witness UTXO behaves the same */
+    if (wally_psbt_set_input_utxo(psbt, 0, in->utxo) != WALLY_EINVAL)
+        fail("Allowed non-witness utxo with invalid proof (psbt-level)");
+    if (wally_psbt_input_set_utxo(in, in->utxo) != WALLY_EINVAL)
+        fail("Allowed non-witness utxo with invalid proof (input-level)");
+
+    /* Setting the correct explicit amount again allows setting */
+    if (wally_psbt_input_set_amount(in, in->amount - 1) != WALLY_OK)
+        fail("Failed to restore explicit amount");
+    if (wally_psbt_input_set_witness_utxo(in, witness_utxo) != WALLY_OK ||
+        wally_psbt_set_input_utxo(psbt, 0, in->utxo) != WALLY_OK ||
+        wally_psbt_input_set_utxo(in, in->utxo) != WALLY_OK)
+        fail("Rejected utxo with valid proof");
+
+    /* Clear utxo and proof, set an invalid amount */
+    if (wally_psbt_input_set_witness_utxo(in, NULL) != WALLY_OK ||
+        wally_psbt_input_clear_amount_rangeproof(in) != WALLY_OK ||
+        in->has_amount || wally_psbt_input_set_amount(in, 999999) != WALLY_OK)
+        fail("Failed to set invalid explicit amount");
+    /* Can set any otherwise-valid UTXO as there is no proof to invalidate it */
+    if (wally_psbt_input_set_witness_utxo(in, witness_utxo) != WALLY_OK ||
+        wally_psbt_set_input_utxo(psbt, 0, in->utxo) != WALLY_OK)
+        fail("Rejected utxo explicit amount without proof");
+    wally_psbt_free(psbt);
+
+    /* Checks must remain valid across a combine call */
+    psbt = checked_clone(psbt_in);
+    src = checked_clone(psbt);
+    if (wally_psbt_set_input_utxo(psbt, 0, NULL) != WALLY_OK ||
+        wally_psbt_set_input_witness_utxo(psbt, 0, NULL) != WALLY_OK ||
+        wally_psbt_combine(psbt, src) != WALLY_OK)
+        fail("Failed to combine a valid utxo");
+    round_trip(psbt, NULL, &check);
+    if (!check->inputs[0].has_amount)
+        fail("Combine removed explicit amount");
+
+    wally_psbt_free(check);
+    wally_psbt_free(src);
+    wally_psbt_free(psbt);
+
+    /* Combining an unproven explicit value into an input that has a
+     * UTXO but no value of its own must fail */
+    psbt = checked_clone(psbt_in);
+    src = checked_clone(psbt_in);
+    if (wally_psbt_input_clear_amount_rangeproof(&psbt->inputs[0]) != WALLY_OK ||
+        wally_psbt_input_clear_asset(&psbt->inputs[0]) != WALLY_OK ||
+        wally_psbt_input_clear_amount_rangeproof(&src->inputs[0]) != WALLY_OK ||
+        wally_psbt_input_set_amount(&src->inputs[0], 999999) != WALLY_OK ||
+        wally_psbt_combine(psbt, src) != WALLY_EINVAL)
+        fail("Combined an unproven explicit value");
+
+    wally_psbt_free(src);
+    wally_psbt_free(psbt);
+    wally_tx_output_free(witness_utxo);
+}
+#endif /* BUILD_ELEMENTS */
+
 int main(void)
 {
     size_t i;
     bool tested_prevout_setters = false;
+#ifdef BUILD_ELEMENTS
+    bool tested_explicit = false;
+#endif
 
     for (i = 0; i < sizeof(invalid_psbts) / sizeof(invalid_psbts[0]); i++) {
         struct wally_psbt *psbt;
@@ -339,153 +639,75 @@ int main(void)
 
     for (i = 0; i < sizeof(valid_psbts) / sizeof(valid_psbts[0]); i++) {
         const char *base64_in = valid_psbts[i].base64;
-        struct wally_psbt *psbt, *psbt_clone;
-        char *output;
-        unsigned char *bytes;
-        size_t is_elements, len, written;
+        struct wally_psbt *psbt;
+        const bool roundtrip = valid_psbts[i].can_round_trip;
 
 #ifndef BUILD_ELEMENTS
         if (valid_psbts[i].is_pset)
             continue;
-#endif /* ndef BUILD_ELEMENTS */
+#endif
 
         if (wally_psbt_from_base64(base64_in, 0, &psbt) != WALLY_OK)
             fail("Failed to parse psbt %s", base64_in);
 
-        if (wally_psbt_to_base64(psbt, 0, &output) != WALLY_OK)
-            fail("Failed to base64 psbt %s", base64_in);
-
-        if (valid_psbts[i].can_round_trip) {
-            if (strcmp(output, base64_in) != 0)
-                fail("psbt %s turned into %s?", base64_in, output);
+#ifdef BUILD_ELEMENTS
+        {
+            size_t is_elements;
+            if (wally_psbt_is_elements(psbt, &is_elements) != WALLY_OK)
+                fail("Failed to check PSET status %s", base64_in);
+            if (!!is_elements != valid_psbts[i].is_pset)
+                fail("psbt %s has the wrong is_pset flag", base64_in);
         }
+#endif
 
-        wally_free_string(output);
+        round_trip(psbt, roundtrip ? base64_in : NULL, NULL);
 
-        if (wally_psbt_get_length(psbt, 0, &len) != WALLY_OK)
-            fail("Failed to get psbt %s len", base64_in);
+        test_clone_and_combine(psbt, base64_in, valid_psbts[i].is_pset, roundtrip);
 
-        bytes = malloc(len);
-        if (wally_psbt_to_bytes(psbt, 0, bytes, len, &written) != WALLY_OK)
-            fail("psbt %s could not to_bytes?", base64_in);
-
-        if (len != written)
-            fail("psbt %s to_bytes to %zu not %zu?", base64_in, written, len);
-
-        if (wally_base64_from_bytes(bytes, len, 0, &output) != WALLY_OK)
-            fail("Failed to convert psbt bytes to base64");
-
-        if (valid_psbts[i].can_round_trip) {
-            if (strcmp(output, base64_in) != 0)
-                fail("psbt[%zi] base64 %s not %s", i, output, base64_in);
-        }
-
-        wally_free_string(output);
-        output = NULL;
-        free(bytes);
-
-        /* combining with a copy of ourselves should be a no-op */
-        if (wally_psbt_from_base64(base64_in, 0, &psbt_clone) != WALLY_OK)
-            fail("Failed to parse psbt clone %s", base64_in);
-
-        if (wally_psbt_is_elements(psbt_clone, &is_elements) != WALLY_OK)
-            fail("Failed to check PSET status %s", base64_in);
-
-        if (!is_elements) {
-            /* FIXME: combine for elements */
-            if (wally_psbt_combine(psbt_clone, psbt) != WALLY_OK)
-                fail("Failed to combine psbts %s", base64_in);
-
-            if (wally_psbt_to_base64(psbt_clone, 0, &output) != WALLY_OK)
-                fail("Failed to base64 psbt combined %s", base64_in);
-
-            if (valid_psbts[i].can_round_trip) {
-                if (strcmp(output, base64_in) != 0)
-                    fail("psbt combine %s turned into %s?", base64_in, output);
-            }
-        }
-
-        wally_free_string(output);
-        wally_psbt_free(psbt_clone);
-
-        /* Clone should return an identical copy */
-        if (wally_psbt_clone_alloc(psbt, 0, &psbt_clone) != WALLY_OK)
-            fail("Failed to clone psbts %s", base64_in);
-
-        if (wally_psbt_to_base64(psbt_clone, 0, &output) != WALLY_OK)
-            fail("Failed to base64 psbt clone %s", base64_in);
-
-        if (valid_psbts[i].can_round_trip) {
-            if (strcmp(output, base64_in) != 0)
-                fail("psbt clone %s turned into %s?", base64_in, output);
-        }
-
-        wally_free_string(output);
-
-        if (!tested_prevout_setters && !is_elements && psbt->version == 2 &&
+        if (!tested_prevout_setters && !valid_psbts[i].is_pset && psbt->version == 2 &&
             psbt->num_inputs && psbt->inputs[0].utxo) {
             check_input_prevout_setters(psbt);
             tested_prevout_setters = true; /* Only test once */
         }
 
-        /* Round-trip psbts through versions */
-        if (is_elements) {
-            /* Only PSETv2 is supported, so skip round-tripping */
-        } else if (psbt->version == WALLY_PSBT_VERSION_0) {
-            /* V0 -> V2 -> V0 */
-            /* We have to save and restore the tx version as v1 txs
-             * are upgraded to v2 when the PSBT is upgraded */
-            uint32_t tx_version = psbt_clone->tx->version;
-            change_version(psbt_clone, WALLY_PSBT_VERSION_2, base64_in);
-            change_version(psbt_clone, WALLY_PSBT_VERSION_0, base64_in);
-            psbt_clone->tx->version = tx_version;
-            /* Likewise, the upgrade masks out-of-range prevout indices */
-            for (size_t j = 0; j < psbt->tx->num_inputs; ++j)
-                psbt_clone->tx->inputs[j].index = psbt->tx->inputs[j].index;
-        } else if (psbt->version == WALLY_PSBT_VERSION_2) {
-            /* V2 -> V0 -> V2 */
-            bool has_per_input_lock = false;
-            for (size_t j = 0; !has_per_input_lock && j < psbt->num_inputs; ++j) {
-                has_per_input_lock |= psbt->inputs[j].required_locktime != 0;
-                has_per_input_lock |= psbt->inputs[j].required_lockheight != 0;
-            }
-            if (has_per_input_lock) {
-                /* Round-tripping loses per-input timelock information, so
-                 * skip round-tripping in this case */
-            } else {
-                change_version(psbt_clone, WALLY_PSBT_VERSION_0, base64_in);
-                change_version(psbt_clone, WALLY_PSBT_VERSION_2, base64_in);
-                if (psbt->has_fallback_locktime && psbt->fallback_locktime == 0) {
-                    /* Its possible to redundantly set the fallback locktime
-                     * to its default value of zero. In this case the
-                     * roundtripped psbt will not have a fallback locktime,
-                     * so set it here to allow the check below to pass */
-                    psbt_clone->has_fallback_locktime = true;
-                }
-                /* Tx modifiable flags are not round-tripped, since v0 has
-                 * no concept of non-modifiability */
-                psbt_clone->tx_modifiable_flags = psbt->tx_modifiable_flags;
-            }
-        } else {
-            fail("Unknown psbt version %d in %s", psbt->version, base64_in);
+#ifdef BUILD_ELEMENTS
+        if (!tested_explicit && valid_psbts[i].is_pset && psbt->num_inputs &&
+            psbt->inputs[0].has_amount && psbt->inputs[0].utxo) {
+            check_explicit_fields(psbt);
+            check_explicit_utxo(psbt);
+            tested_explicit = true; /* Only test once */
+        }
+#endif
+
+        if (valid_psbts[i].is_pset) {
+            if (wally_psbt_set_version(psbt, 0, 0) != WALLY_EINVAL)
+                fail("PSET version change did not fail");
+        } else
+            test_change_version(psbt, base64_in, roundtrip);
+
+        if (psbt->version == WALLY_PSBT_VERSION_0 && psbt->num_inputs && psbt->inputs[0].utxo) {
+            /* Verify we can't serialize a prevout that doesn't match the global tx */
+            struct wally_tx *other = NULL;
+            size_t len;
+            if (wally_psbt_get_global_tx_alloc(psbt, &other) != WALLY_OK ||
+                wally_psbt_set_input_utxo(psbt, 0, other) != WALLY_EINVAL)
+                fail("Set a v0 utxo that does not match the global tx");
+            if (wally_psbt_input_set_utxo(&psbt->inputs[0], other) != WALLY_OK)
+                fail("The input-level setter cannot check a v0 utxo");
+            if (wally_psbt_get_length(psbt, 0, &len) != WALLY_EINVAL)
+                fail("Serialized a v0 psbt whose utxo does not match the global tx");
+            wally_tx_free(other);
         }
 
-        /* Still should match */
-        if (wally_psbt_to_base64(psbt_clone, 0, &output) != WALLY_OK)
-            fail("Failed to base64 psbt clone %s", base64_in);
-
-        if (valid_psbts[i].can_round_trip) {
-            if (strcmp(output, base64_in) != 0)
-                fail("psbt clone %s turned into %s?", base64_in, output);
-        }
-
-        wally_free_string(output);
-        wally_psbt_free(psbt_clone);
         wally_psbt_free(psbt);
     }
 
     check_signer_modifiable_flags();
     check_finalize_legacy_multisig();
+#ifdef BUILD_ELEMENTS
+    if (!tested_explicit)
+        fail("No corpus PSET carries an explicit amount and both utxos");
+#endif
 
     wally_cleanup(0);
     return 0;

@@ -569,8 +569,14 @@ class PSBTTests(unittest.TestCase):
         # 'best' UTXO: the witness UTXO if present, else the non-witness UTXO
         self._try_invalid(psbt_get_input_best_utxo, p)
         other_out = tx_output_init(VALUE + 1, P2WPKH)
-        psbt_set_input_witness_utxo(p, 0, other_out)
-        self.check_txout(psbt_get_input_best_utxo(p, 0), other_out)
+        if psbt_is_elements(p):
+            # A PSET witness UTXO must match the non-witness UTXO present
+            self._throws(psbt_set_input_witness_utxo, p, 0, other_out)
+            psbt_set_input_witness_utxo(p, 0, funding_out)
+            self.check_txout(psbt_get_input_best_utxo(p, 0), funding_out)
+        else:
+            psbt_set_input_witness_utxo(p, 0, other_out)
+            self.check_txout(psbt_get_input_best_utxo(p, 0), other_out)
         psbt_set_input_witness_utxo(p, 0, None)
         self.check_txout(psbt_get_input_best_utxo(p, 0), funding_out)
         psbt_set_input_utxo(p, 0, None)
@@ -844,7 +850,20 @@ class PSBTTests(unittest.TestCase):
             self.skipTest('Not applicable for non-elements builds')
         p = self.pset
         e = self.e
+        # The utxo checks attach outputs with no commitment for the input's
+        # explicit proofs to verify against, so they are set aside here. The
+        # restore below relies on the setters accepting a missing proof.
+        value = psbt_get_input_amount(p, 0)
+        value_proof = psbt_get_input_amount_rangeproof(p, 0)
+        asset = psbt_get_input_asset(p, 0)
+        asset_proof = psbt_get_input_asset_surjectionproof(p, 0)
+        psbt_clear_input_amount(p, 0)
+        psbt_clear_input_asset(p, 0)
         self._check_input_fields(p, self.e_spending_tx, self.e_funding_tx, self.e_funding_out)
+        psbt_set_input_amount(p, 0, value)
+        psbt_set_input_amount_rangeproof(p, 0, value_proof)
+        psbt_set_input_asset(p, 0, asset)
+        psbt_set_input_asset_surjectionproof(p, 0, asset_proof)
         # The v2 input fields also apply to PSETs
         self._try_get_set_bytes(psbt_set_input_previous_txid,
                                 psbt_get_input_previous_txid,
@@ -866,9 +885,12 @@ class PSBTTests(unittest.TestCase):
         # Explicit amount
         self._throws(psbt_clear_input_amount, p, 1)       # Invalid index
         psbt_clear_input_amount(p, 0)
-        # An explicit amount can only be set if the UTXO amount is not explicit
+        # An explicit amount can only be set if the UTXO amount is not explicit.
+        psbt_clear_input_asset(p, 0)
         explicit_out = tx_elements_output_init(P2WPKH, b'\x01' + e.asset,
                                                tx_confidential_value_from_satoshi(VALUE))
+        # A witness UTXO must match the non-witness UTXO, so remove the latter
+        psbt_set_input_utxo(p, 0, None)
         for txout, is_ok in [
             (None,                True),  # Missing, OK
             (self.funding_out,    True),  # No UTXO value, OK
@@ -891,7 +913,8 @@ class PSBTTests(unittest.TestCase):
                 self._throws(psbt_set_input_witness_utxo, p, 0, txout)
             psbt_clear_input_amount(p, 0)
             psbt_set_input_witness_utxo(p, 0, None)
-        # Restore the UTXO and its explicit proofs
+        # Restore the UTXOs and the explicit proofs
+        psbt_set_input_utxo(p, 0, self.e_funding_tx)
         psbt_set_input_witness_utxo(p, 0, self.e_funding_out)
         psbt_set_input_amount(p, 0, VALUE)
 
@@ -935,6 +958,133 @@ class PSBTTests(unittest.TestCase):
         psbt_set_input_inflation_keys_rangeproof(p, 0, e.explicit_rangeproof)
         psbt_set_input_inflation_keys_blinding_rangeproof(p, 0, e.rangeproof)
         self._round_trip(p)
+
+    def test_pset_explicit_values(self):
+        """Test PSET explicit asset/value, their proofs and utxo validation"""
+        if not is_elements_build():
+            self.skipTest('Not applicable for non-elements builds')
+        # The explicit value and asset of the input, and their proofs
+        p = self.pset
+        value = psbt_get_input_amount(p, 0)
+        value_proof = psbt_get_input_amount_rangeproof(p, 0)
+        asset = psbt_get_input_asset(p, 0)
+        asset_proof = psbt_get_input_asset_surjectionproof(p, 0)
+        witness_utxo = psbt_get_input_witness_utxo(p, 0)
+        non_witness_utxo = psbt_get_input_utxo_alloc(p, 0)
+        base64_in = psbt_to_base64(p, 0)
+
+        def detached():
+            """A copy of the input above, with neither UTXO attached"""
+            p = psbt_from_base64(base64_in)
+            psbt_set_input_utxo(p, 0, None)
+            psbt_set_input_witness_utxo(p, 0, None)
+            return p
+
+        def mismatched(bad_value=False, bad_asset=False):
+            """A detached input whose value and/or asset proof no longer matches"""
+            p = detached()
+            psbt_set_input_amount(p, 0, 21 * 10 ** 8 if bad_value else value)
+            psbt_set_input_amount_rangeproof(p, 0, value_proof)
+            # A different asset under the original surjection proof
+            psbt_set_input_asset(p, 0, bytes(b + 1 for b in asset) if bad_asset else asset)
+            psbt_set_input_asset_surjectionproof(p, 0, asset_proof)
+            return p
+
+        def halves():
+            """Whether each explicit input field and its proof is set"""
+            return (psbt_has_input_amount(p, 0),
+                    psbt_get_input_amount_rangeproof_len(p, 0) > 0,
+                    psbt_get_input_asset_len(p, 0) > 0,
+                    psbt_get_input_asset_surjectionproof_len(p, 0) > 0)
+
+        def set_pair(q):
+            """Set the explicit value and asset of q, and their proofs"""
+            psbt_set_input_amount(q, 0, value)
+            psbt_set_input_amount_rangeproof(q, 0, value_proof)
+            psbt_set_input_asset(q, 0, asset)
+            psbt_set_input_asset_surjectionproof(q, 0, asset_proof)
+
+        set_pair(p)
+        self.assertEqual(halves(), (True,) * 4)
+        self.assertEqual(psbt_to_base64(p, 0), base64_in)
+
+        # Clearing either half of a pair clears the other
+        for clearfn, expected in [
+            (psbt_clear_input_amount,                 (False, False, True,  True)),
+            (psbt_clear_input_amount_rangeproof,      (False, False, True,  True)),
+            (psbt_clear_input_asset,                  (True,  True,  False, False)),
+            (psbt_clear_input_asset_surjectionproof,  (True,  True,  False, False))
+        ]:
+            set_pair(p)
+            clearfn(p, 0)
+            self.assertEqual(halves(), expected)
+            self._round_trip(p)
+
+        # Setters are permissive: fields can be set in any order. Incomplete
+        # pairs are dropped on serialize to avoid creating invalid output.
+        for clearfn, setfn, half_value, getlenfn in (
+                (psbt_clear_input_amount, psbt_set_input_amount_rangeproof,
+                 value_proof, psbt_get_input_amount_rangeproof_len),
+                (psbt_clear_input_asset_surjectionproof, psbt_set_input_asset,
+                 asset, psbt_get_input_asset_len),
+                (psbt_clear_input_asset, psbt_set_input_asset_surjectionproof,
+                 asset_proof, psbt_get_input_asset_surjectionproof_len)):
+            set_pair(p)
+            clearfn(p, 0)  # Clears both halves of the pair
+            setfn(p, 0, half_value)  # Leaves only one of them
+            self._round_trip(p)
+            reparsed = psbt_from_bytes(psbt_to_bytes(p, 0))
+            self.assertEqual(getlenfn(reparsed, 0), 0,
+                             f'{setfn.__name__} serialized a lone half of a pair')
+
+        # A proof that does not verify against the UTXO being attached is
+        # rejected. Each half is broken on its own, so neither check can be
+        # satisfied by the other.
+        for bad_value, bad_asset in ((True, False), (False, True)):
+            self._throws(psbt_set_input_witness_utxo,
+                         mismatched(bad_value, bad_asset), 0, witness_utxo)
+            self._throws(psbt_set_input_utxo,
+                         mismatched(bad_value, bad_asset), 0, non_witness_utxo)
+
+        # The matching proofs are accepted, in either order.
+        p = detached()
+        psbt_set_input_witness_utxo(p, 0, witness_utxo)
+        psbt_set_input_utxo(p, 0, non_witness_utxo)
+        self.assertEqual(psbt_get_input_amount(p, 0), VALUE)
+        self.assertEqual(psbt_to_base64(p, 0), base64_in)
+
+        # An unproven explicit value (no proof at all) is not the UTXO setter's
+        # to reject - parse and combine enforce the pairing - so attaching a
+        # UTXO succeeds. Cloning is exempt too (a clone copies this same
+        # input), so that also succeeds; combining the input elsewhere is what
+        # fails, tested below.
+        p = detached()
+        psbt_clear_input_amount(p, 0)  # A reference input still holds one
+        psbt_set_input_amount(p, 0, 21 * 10 ** 8)
+        psbt_set_input_witness_utxo(p, 0, witness_utxo)
+        self.assertEqual(psbt_get_input_amount(p, 0), 21 * 10 ** 8)
+        self.assertEqual(psbt_get_input_amount(psbt_clone(p, 0), 0), 21 * 10 ** 8)
+        # The value the combine must refuse is one it actually imports: a
+        # destination with no value of its own, and a source whose unproven
+        # value has no UTXO to be checked against.
+        dst = detached()
+        psbt_clear_input_amount(dst, 0)
+        psbt_clear_input_asset(dst, 0)
+        psbt_set_input_witness_utxo(dst, 0, witness_utxo)
+        unproven = detached()
+        psbt_clear_input_amount(unproven, 0)
+        psbt_clear_input_asset(unproven, 0)
+        psbt_set_input_amount(unproven, 0, 21 * 10 ** 8)
+        self._throws(psbt_combine, dst, unproven)
+
+        # Combining attaches the source's UTXO to a destination input that
+        # already holds a proven pair with no UTXO of its own: the setter
+        # checks against the output being attached, so this succeeds.
+        dst = detached()
+        psbt_combine(dst, psbt_from_base64(base64_in))
+        self.assertEqual(psbt_get_input_amount(dst, 0), VALUE)
+        self.assertEqual(psbt_to_base64(dst, 0), base64_in)
+
     #
     # Output fields
     #
