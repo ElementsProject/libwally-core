@@ -185,6 +185,18 @@ class PSBTTests(unittest.TestCase):
             self.assertEqual(self.to_base64(psbt), case['result'])
             wally_psbt_free(psbt)
 
+        # Signature-only combining also merges taproot leaf signatures, and
+        # updates the modifiable flags for those added
+        first, second = JSON['combiner'][-1]['psbts']
+        psbt, src = self.parse_base64(first), self.parse_base64(second)
+        sigs_only = self.parse_base64(self.to_base64(src, flags=0x2), flags=0x2)
+        self.assertEqual(psbt.contents.tx_modifiable_flags, 1)
+        self.assertEqual(WALLY_OK, wally_psbt_combine_ex(psbt, 0x1, sigs_only))
+        self.assertEqual(psbt.contents.inputs[0].taproot_leaf_signatures.num_items, 2)
+        self.assertEqual(psbt.contents.tx_modifiable_flags, 0)
+        for p in (psbt, src, sigs_only):
+            wally_psbt_free(p)
+
         # Invalid cases
         psbt = self.parse_base64(JSON['combiner'][0]['psbts'][0])
         src = self.parse_base64(JSON['combiner'][0]['psbts'][1])
