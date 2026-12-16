@@ -85,6 +85,9 @@ size_t varint_to_bytes(uint64_t v, unsigned char *bytes_out);
 /* Read a variant from bytes */
 size_t varint_from_bytes(const unsigned char *bytes, uint64_t *v);
 
+/* Whether the varint at bytes uses its shortest encoding */
+bool varint_is_canonical(const unsigned char *bytes);
+
 WALLY_INTERNAL_API int scriptint_from_bytes(const unsigned char *bytes, size_t len, int64_t *value_out);
 
 size_t scriptint_get_length(int64_t signed_v);
