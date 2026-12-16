@@ -4447,6 +4447,7 @@ static int psbt_v2_to_v0(struct wally_psbt *psbt)
         pi->sequence = 0;
         pi->required_locktime = 0;
         pi->required_lockheight = 0;
+        wally_clear(pi->txhash, sizeof(pi->txhash));
     }
 
     for (i = 0; i < psbt->num_outputs; ++i) {
