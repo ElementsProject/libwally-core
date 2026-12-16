@@ -2413,6 +2413,20 @@ static int pull_tx_output(const unsigned char **cursor, size_t *max,
     return ret;
 }
 
+/* BIP-174 proprietary keys are <0xfc> <id> <subtype> <keydata>,
+ * where id is a compact size prefixed string and subtype a compact size.
+ */
+static bool is_valid_proprietary_key(const unsigned char *key, size_t key_len)
+{
+    if (!key || !key_len || *key != WALLY_PSBT_PROPRIETARY_TYPE)
+        return true; /* Not a proprietary key */
+    ++key;
+    --key_len;
+    pull_skip(&key, &key_len, pull_varlength(&key, &key_len)); /* identifier */
+    pull_varint(&key, &key_len); /* subtype */
+    return key != NULL;
+}
+
 /* Rewind cursor to prekey, and append unknown key/value to unknowns */
 static int pull_unknown_key_value(const unsigned char **cursor, size_t *max,
                                   const unsigned char *pre_key,
@@ -2430,6 +2444,8 @@ static int pull_unknown_key_value(const unsigned char **cursor, size_t *max,
     *cursor = pre_key;
 
     pull_varlength_buff(cursor, max, &key, &key_len);
+    if (!is_valid_proprietary_key(key, key_len))
+        return WALLY_EINVAL;
     return pull_map_item(cursor, max, key, key_len,
                          PSBT_MAX_MAP_ITEMS, unknowns);
 }
