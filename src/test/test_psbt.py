@@ -729,6 +729,25 @@ class PSBTTests(unittest.TestCase):
             self.assertEqual(ret, WALLY_OK) # Parsed without failing
             wally_psbt_free(psbt)
 
+    def test_loose_missing_txid(self):
+        """Test loosely parsing an input with a utxo but no previous txid"""
+        FLAG_LOOSE = 0x2 # WALLY_PSBT_PARSE_FLAG_LOOSE
+        for case in JSON['valid']:
+            psbt = self.parse_base64(case['psbt'])
+            p = psbt.contents
+            if p.version == 2 and p.num_inputs and p.inputs[0].utxo:
+                # Remove PSBT_IN_PREVIOUS_TXID from the first input
+                field = b'\x01\x0e\x20' + bytes(p.inputs[0].txhash)
+                raw = base64.b64decode(case['psbt']).replace(field, b'', 1)
+                for flags, expected in ((0, WALLY_EINVAL), (FLAG_LOOSE, WALLY_OK)):
+                    out = pointer(wally_psbt())
+                    self.assertEqual(wally_psbt_from_bytes(raw, len(raw), flags, out), expected)
+                    wally_psbt_free(out)
+                wally_psbt_free(psbt)
+                return
+            wally_psbt_free(psbt)
+        self.fail('Failed to find a test case')
+
     def test_psbt_map_item_limit(self):
         """Test that a PSBT with too many unknown map items fails to parse"""
         raw = base64.b64decode(JSON['valid'][0]['psbt'])

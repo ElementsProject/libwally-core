@@ -2649,7 +2649,12 @@ unknown:
     }
 
     if (ret == WALLY_OK && non_witness_utxo) {
-        if (!psbt_validate_utxo(psbt, result, non_witness_utxo))
+        /* Previous txid can be missing under PSBT_PARSE_FLAG_LOOSE */
+        bool is_txid_missing = psbt->version == PSBT_2 &&
+                               mem_is_zero(result->txhash, sizeof(result->txhash));
+        if (is_txid_missing && result->index >= non_witness_utxo->num_outputs)
+            ret = WALLY_EINVAL;
+        else if (!is_txid_missing && !psbt_validate_utxo(psbt, result, non_witness_utxo))
             ret = WALLY_EINVAL;
         else {
             result->utxo = non_witness_utxo;
