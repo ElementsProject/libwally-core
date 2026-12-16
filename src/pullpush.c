@@ -162,6 +162,10 @@ uint64_t pull_varint(const unsigned char **cursor, size_t *max)
     if (!*cursor)
         return 0;
     varint_from_bytes(buf, &v);
+    if (varint_get_length(v) != len + 1) {
+        pull_failed(cursor, max); /* Non-canonical encoding */
+        return 0;
+    }
     return v;
 }
 

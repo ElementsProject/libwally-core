@@ -65,6 +65,9 @@ class TransactionTests(unittest.TestCase):
             (TX_FAKE_HEX,  32, tx_out),  # Unsupported flag
             # Invalid witness flag
             (TX_WITNESS_HEX[:11]+utf8('0')+TX_WITNESS_HEX[12:], 0, tx_out),
+            # Non-canonical input count and scriptSig length
+            (TX_FAKE_HEX[:8]+utf8('fd0100')+TX_FAKE_HEX[10:], 0, tx_out),
+            (TX_FAKE_HEX[:82]+utf8('fd0000')+TX_FAKE_HEX[84:], 0, tx_out),
             ]:
             self.assertEqual(WALLY_EINVAL, wally_tx_from_hex(*args))
 

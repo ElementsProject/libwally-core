@@ -589,7 +589,7 @@ static int taproot_tree_value_verify(const unsigned char *val, size_t val_len)
         val += 2;
         val_len -= 2;
         vlen = varint_length_from_bytes(val); /* safe: val_len >= 1 here */
-        if (val_len < vlen)
+        if (val_len < vlen || !varint_is_canonical(val))
             return WALLY_EINVAL;
         varint_from_bytes(val, &script_len);
         val += vlen;

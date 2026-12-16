@@ -318,6 +318,12 @@ size_t varint_from_bytes(const unsigned char *bytes, uint64_t *v)
 #undef b
 }
 
+bool varint_is_canonical(const unsigned char *bytes)
+{
+    uint64_t v;
+    return varint_from_bytes(bytes, &v) == varint_get_length(v);
+}
+
 size_t varbuff_to_bytes(const unsigned char *bytes, size_t bytes_len,
                         unsigned char *bytes_out)
 {
