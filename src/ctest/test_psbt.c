@@ -532,6 +532,240 @@ static void check_explicit_fields(const struct wally_psbt *psbt_in)
     free(bytes);
 }
 
+static void clear_output_commitments(struct wally_psbt_output *out)
+{
+    if (wally_psbt_output_clear_value_commitment(out) != WALLY_OK ||
+        wally_psbt_output_clear_value_blinding_rangeproof(out) != WALLY_OK ||
+        wally_psbt_output_clear_asset_commitment(out) != WALLY_OK ||
+        wally_psbt_output_clear_asset_blinding_surjectionproof(out) != WALLY_OK)
+        fail("Failed to clear the output commitments and proofs");
+}
+
+/* Set a value/asset commitment with the explicit proofs that prove them,
+ * exactly as an Elements blinder would. The proofs verify against
+ * 'amount' and 'asset', so the resulting PSET parses back in. */
+static void set_valid_output_commitments(struct wally_psbt_output *out,
+                                         uint64_t amount,
+                                         const unsigned char *asset)
+{
+    static const unsigned char abf[BLINDING_FACTOR_LEN] = { 0x22 };
+    static const unsigned char vbf[BLINDING_FACTOR_LEN] = { 0x33 };
+    static const unsigned char nonce[BLINDING_FACTOR_LEN] = { 0x44 };
+    unsigned char generator[ASSET_GENERATOR_LEN] = { 0 };
+    unsigned char commitment[ASSET_COMMITMENT_LEN] = { 0 };
+    unsigned char vproof[ASSET_EXPLICIT_RANGEPROOF_MAX_LEN] = { 0 };
+    unsigned char aproof[ASSET_EXPLICIT_SURJECTIONPROOF_LEN] = { 0 };
+    size_t vproof_len = 0;
+
+    if (wally_asset_generator_from_bytes(asset, ASSET_TAG_LEN, abf, sizeof(abf),
+                                         generator, sizeof(generator)) != WALLY_OK ||
+        wally_asset_value_commitment(amount, vbf, sizeof(vbf), generator,
+                                     sizeof(generator), commitment,
+                                     sizeof(commitment)) != WALLY_OK ||
+        wally_explicit_rangeproof(amount, nonce, sizeof(nonce), vbf, sizeof(vbf),
+                                  commitment, sizeof(commitment), generator,
+                                  sizeof(generator), vproof, sizeof(vproof),
+                                  &vproof_len) != WALLY_OK ||
+        wally_explicit_surjectionproof(asset, ASSET_TAG_LEN, abf, sizeof(abf),
+                                       generator, sizeof(generator),
+                                       aproof, sizeof(aproof)) != WALLY_OK)
+        fail("Failed to generate output commitments and proofs");
+
+    clear_output_commitments(out);
+    if (wally_psbt_output_set_value_commitment(out, commitment,
+                                               sizeof(commitment)) != WALLY_OK ||
+        wally_psbt_output_set_value_blinding_rangeproof(out, vproof,
+                                                        vproof_len) != WALLY_OK ||
+        wally_psbt_output_set_asset_commitment(out, generator,
+                                               sizeof(generator)) != WALLY_OK ||
+        wally_psbt_output_set_asset_blinding_surjectionproof(out, aproof,
+                                                             sizeof(aproof)) != WALLY_OK)
+        fail("Failed to set output commitments and proofs");
+}
+
+static bool output_has_commitments(const struct wally_psbt_output *out)
+{
+    size_t written;
+    return wally_psbt_output_get_value_commitment_len(out, &written) == WALLY_OK && written &&
+           wally_psbt_output_get_value_blinding_rangeproof_len(out, &written) == WALLY_OK && written &&
+           wally_psbt_output_get_asset_commitment_len(out, &written) == WALLY_OK && written &&
+           wally_psbt_output_get_asset_blinding_surjectionproof_len(out, &written) == WALLY_OK && written;
+}
+
+static void check_output_commitments(const struct wally_psbt *psbt_in)
+{
+    static const unsigned char value_commitment[WALLY_TX_ASSET_CT_LEN] = { 0x08 };
+    static const unsigned char asset_commitment[WALLY_TX_ASSET_CT_LEN] = { 0x0a };
+    static const unsigned char asset[ASSET_TAG_LEN] = { 0xaa };
+    static const unsigned char proof[] = { 0x01, 0x02 };
+    static const struct {
+        const char *name;
+        int (*set)(struct wally_psbt_output *, const unsigned char *, size_t);
+        const unsigned char *value;
+        size_t value_len;
+    } fields[] = {
+        { "value commitment", wally_psbt_output_set_value_commitment,
+          value_commitment, sizeof(value_commitment) },
+        { "blind value proof", wally_psbt_output_set_value_blinding_rangeproof,
+          proof, sizeof(proof) },
+        { "asset commitment", wally_psbt_output_set_asset_commitment,
+          asset_commitment, sizeof(asset_commitment) },
+        { "blind asset proof", wally_psbt_output_set_asset_blinding_surjectionproof,
+          proof, sizeof(proof) },
+    };
+    struct wally_psbt *psbt = checked_clone(psbt_in), *parsed = NULL;
+    struct wally_psbt_output *out = &psbt->outputs[0];
+    size_t i;
+    char *base64 = NULL;
+
+    if (wally_psbt_output_set_amount(out, 1000) != WALLY_OK ||
+        wally_psbt_output_set_asset(out, asset, sizeof(asset)) != WALLY_OK)
+        fail("Failed to set an output amount and asset");
+    clear_output_commitments(out);
+
+    /* An explicit value with its commitments and proofs round-trips,
+     * keeping every field that was set */
+    set_valid_output_commitments(out, 1000, asset);
+    if (wally_psbt_to_base64(psbt, 0, &base64) != WALLY_OK ||
+        wally_psbt_from_base64(base64, 0, &parsed) != WALLY_OK)
+        fail("Failed to serialize a complete set of output commitments");
+    if (!parsed->outputs[0].has_amount || parsed->outputs[0].amount != 1000 ||
+        !output_has_commitments(&parsed->outputs[0]))
+        fail("Serializing a complete set of output commitments lost a field");
+    wally_free_string(base64);
+    base64 = NULL;
+    wally_psbt_free(parsed);
+    parsed = NULL;
+
+    /* An explicit zero value with valid proofs is not special */
+    if (wally_psbt_output_set_amount(out, 0) != WALLY_OK)
+        fail("Failed to clear an output amount");
+    set_valid_output_commitments(out, 0, asset);
+    if (wally_psbt_to_base64(psbt, 0, &base64) != WALLY_OK ||
+        wally_psbt_from_base64(base64, 0, &parsed) != WALLY_OK)
+        fail("Failed to serialize a zero valued output commitment");
+    wally_free_string(base64);
+    base64 = NULL;
+    wally_psbt_free(parsed);
+    parsed = NULL;
+
+    /* A blinded output has commitments but no explicit value or asset */
+    if (wally_psbt_output_clear_amount(out) != WALLY_OK ||
+        wally_psbt_output_clear_asset(out) != WALLY_OK)
+        fail("Failed to clear an output amount and asset");
+    if (wally_psbt_to_base64(psbt, 0, &base64) != WALLY_OK ||
+        wally_psbt_from_base64(base64, 0, &parsed) != WALLY_OK)
+        fail("Failed to serialize a blinded output");
+    if (parsed->outputs[0].has_amount || !output_has_commitments(&parsed->outputs[0]))
+        fail("Serializing a blinded output lost a commitment");
+    wally_free_string(base64);
+    base64 = NULL;
+    wally_psbt_free(parsed);
+    parsed = NULL;
+
+    /* An output with neither an amount nor a commitment cannot be written */
+    clear_output_commitments(out);
+    if (wally_psbt_to_base64(psbt, 0, &base64) != WALLY_EINVAL || base64)
+        fail("Serialized an output with no value");
+
+    /* Unpaired and unverifiable fields are rejected rather than silently
+     * dropped or written in a form that does not parse back in */
+    if (wally_psbt_output_set_amount(out, 1000) != WALLY_OK ||
+        wally_psbt_output_set_asset(out, asset, sizeof(asset)) != WALLY_OK)
+        fail("Failed to set an output amount and asset");
+    for (i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i) {
+        if (fields[i].set(out, fields[i].value, fields[i].value_len) != WALLY_OK)
+            fail("Failed to set %s", fields[i].name);
+        if (wally_psbt_to_base64(psbt, 0, &base64) != WALLY_EINVAL || base64)
+            fail("Serialized an unpaired %s", fields[i].name);
+        clear_output_commitments(out);
+    }
+
+    /* A proof that does not verify cannot be written either */
+    set_valid_output_commitments(out, 1000, asset);
+    if (wally_psbt_output_set_value_blinding_rangeproof(out, proof,
+                                                       sizeof(proof)) != WALLY_OK ||
+        wally_psbt_to_base64(psbt, 0, &base64) != WALLY_EINVAL || base64)
+        fail("Serialized an output commitment with a proof that does not verify");
+
+    /* A value proof cannot be verified without the asset commitment */
+    clear_output_commitments(out);
+    set_valid_output_commitments(out, 1000, asset);
+    if (wally_psbt_output_clear_asset_commitment(out) != WALLY_OK ||
+        wally_psbt_output_clear_asset_blinding_surjectionproof(out) != WALLY_OK ||
+        wally_psbt_to_base64(psbt, 0, &base64) != WALLY_EINVAL || base64)
+        fail("Serialized a value proof with no asset commitment");
+
+    wally_psbt_free(psbt);
+}
+
+static void check_output_blinding_combine_failure(const struct wally_psbt *psbt_in)
+{
+    /* Verify that combining invalid blinding fields fails, whether the
+     * destination had commitments of its own or not */
+    static const unsigned char value_commitment[WALLY_TX_ASSET_CT_LEN] = { 0x08 };
+    static const unsigned char asset_commitment[WALLY_TX_ASSET_CT_LEN] = { 0x0a };
+    static const unsigned char proof[] = { 0x01, 0x02 };
+    static const unsigned char priv_key[EC_PRIVATE_KEY_LEN] = { 0x01 };
+    static unsigned char pub_key[EC_PUBLIC_KEY_LEN];
+    struct wally_psbt *psbt = checked_clone(psbt_in), *src = checked_clone(psbt_in);
+    struct wally_psbt_output *src_out = &src->outputs[0];
+    /* Blinding fields */
+    static const struct {
+        const char *name;
+        int (*set)(struct wally_psbt_output *, const unsigned char *, size_t);
+        const unsigned char *value;
+        size_t value_len;
+    } fields[] = {
+        { "value commitment", wally_psbt_output_set_value_commitment,
+          value_commitment, sizeof(value_commitment) },
+        { "asset commitment", wally_psbt_output_set_asset_commitment,
+          asset_commitment, sizeof(asset_commitment) },
+        { "blind value proof", wally_psbt_output_set_value_blinding_rangeproof,
+          proof, sizeof(proof) },
+        { "blind asset proof", wally_psbt_output_set_asset_blinding_surjectionproof,
+          proof, sizeof(proof) },
+        { "value rangeproof", wally_psbt_output_set_value_rangeproof,
+          proof, sizeof(proof) },
+        { "asset surjectionproof", wally_psbt_output_set_asset_surjectionproof,
+          proof, sizeof(proof) },
+        { "ecdh pubkey", wally_psbt_output_set_ecdh_public_key,
+          pub_key, EC_PUBLIC_KEY_LEN },
+    };
+    size_t i;
+
+    wally_ec_public_key_from_private_key(priv_key, sizeof(priv_key),
+                                         pub_key, sizeof(pub_key));
+
+    /* Add junk values to src_out, so the combined result doesn't validate */
+    for (i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i) {
+        if (fields[i].set(src_out, fields[i].value, fields[i].value_len) != WALLY_OK)
+            fail("Failed to set %s", fields[i].name);
+    }
+
+    /* The destination has no commitments of its own */
+    if (wally_psbt_combine(psbt, src) != WALLY_EINVAL)
+        fail("Combined an output with invalid commitments and proofs");
+    wally_psbt_free(psbt);
+
+    /* The destination has valid commitments and proofs of its own, which
+     * the source's junk replaces: the result must still be rejected */
+    psbt = checked_clone(psbt_in);
+    {
+        struct wally_psbt_output *out = &psbt->outputs[0];
+        unsigned char asset[ASSET_TAG_LEN];
+        size_t written = 0;
+        if (wally_psbt_output_get_asset(out, asset, sizeof(asset), &written) != WALLY_OK)
+            fail("Failed to get the output asset");
+        set_valid_output_commitments(out, out->amount, asset);
+    }
+    if (wally_psbt_combine(psbt, src) != WALLY_EINVAL)
+        fail("Combined junk over an output with valid commitments and proofs");
+
+    wally_psbt_free(src);
+    wally_psbt_free(psbt);
+}
+
 static void check_explicit_utxo(const struct wally_psbt *psbt_in)
 {
     struct wally_psbt *psbt, *src = NULL, *check = NULL;
@@ -672,9 +906,11 @@ int main(void)
 
 #ifdef BUILD_ELEMENTS
         if (!tested_explicit && valid_psbts[i].is_pset && psbt->num_inputs &&
-            psbt->inputs[0].has_amount && psbt->inputs[0].utxo) {
+            psbt->inputs[0].has_amount && psbt->inputs[0].utxo && psbt->num_outputs) {
             check_explicit_fields(psbt);
             check_explicit_utxo(psbt);
+            check_output_commitments(psbt);
+            check_output_blinding_combine_failure(psbt);
             tested_explicit = true; /* Only test once */
         }
 #endif

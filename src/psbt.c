@@ -1296,6 +1296,19 @@ static bool pset_check_explicit_fields(const struct wally_psbt_input *in,
 
     return pset_check_explicit_proven(in, utxo, flags);
 }
+
+/* True if explicit fields, commitments and proofs satisfy parsing rules */
+static bool pset_output_proofs_are_valid(const struct wally_psbt_output *out)
+{
+    return pset_check_proof(NULL, NULL, out, PSBT_FT(PSBT_OUT_AMOUNT),
+                            PSET_OUT_VALUE_COMMITMENT,
+                            PSET_OUT_BLIND_VALUE_PROOF,
+                            WALLY_PSBT_PARSE_FLAG_STRICT) &&
+           pset_check_proof(NULL, NULL, out, PSET_FT(PSET_OUT_ASSET),
+                            PSET_OUT_ASSET_COMMITMENT,
+                            PSET_OUT_BLIND_ASSET_PROOF,
+                            WALLY_PSBT_PARSE_FLAG_STRICT);
+}
 #endif /* BUILD_ELEMENTS */
 #endif /* WALLY_ABI_NO_ELEMENTS */
 
@@ -2896,13 +2909,8 @@ unknown:
     }
 #ifdef BUILD_ELEMENTS
     if (ret == WALLY_OK && is_pset) {
-        if (!pset_check_proof(NULL, NULL, result, PSBT_FT(PSBT_OUT_AMOUNT),
-                              PSET_OUT_VALUE_COMMITMENT,
-                              PSET_OUT_BLIND_VALUE_PROOF, flags) ||
-            !pset_check_proof(NULL, NULL, result, PSET_FT(PSET_OUT_ASSET),
-                              PSET_OUT_ASSET_COMMITMENT,
-                              PSET_OUT_BLIND_ASSET_PROOF, flags))
-            ret = WALLY_EINVAL;
+        if (!pset_output_proofs_are_valid(result))
+            ret = WALLY_EINVAL; /* Proofs must validate even in non-strict mode */
     }
 #endif /* BUILD_ELEMENTS */
     return ret;
@@ -3638,6 +3646,11 @@ static int push_psbt_output(const struct wally_psbt *psbt,
 #ifdef BUILD_ELEMENTS
     if (is_pset && psbt->version == PSBT_2) {
         uint32_t ft;
+        if (*cursor) {
+            /* Serializing: check proofs */
+            if (!pset_output_proofs_are_valid(output))
+                return WALLY_EINVAL; /* Would serialize fields that do not parse */
+        }
         for (ft = PSET_OUT_VALUE_COMMITMENT; ft <= PSET_OUT_MAX; ++ft) {
             switch (ft) {
             case PSET_OUT_BLINDER_INDEX:
@@ -4061,6 +4074,12 @@ static int combine_output(struct wally_psbt_output *dst,
     int ret = WALLY_OK;
 #ifdef BUILD_ELEMENTS
     size_t dst_asset, src_asset = 0;
+    const bool had_all_blinding_fields = dst->has_amount &&
+        !!wally_map_get_integer(&dst->pset_fields, PSET_OUT_BLIND_VALUE_PROOF) &&
+        !!wally_map_get_integer(&dst->pset_fields, PSET_OUT_VALUE_COMMITMENT) &&
+        !!wally_map_get_integer(&dst->pset_fields, PSET_OUT_ASSET) &&
+        !!wally_map_get_integer(&dst->pset_fields, PSET_OUT_BLIND_ASSET_PROOF) &&
+        !!wally_map_get_integer(&dst->pset_fields, PSET_OUT_ASSET_COMMITMENT);
 
     ret = wally_map_find_integer(&dst->pset_fields, PSET_OUT_ASSET, &dst_asset);
     if (ret == WALLY_OK)
@@ -4188,6 +4207,14 @@ static int combine_output(struct wally_psbt_output *dst,
                 } else if (src->has_blinder_index && dst->blinder_index != src->blinder_index)
                     ret = WALLY_EINVAL; /* Blinding index does not match */
             }
+        }
+
+        if (ret == WALLY_OK &&
+            (!had_all_blinding_fields ||
+             (PSET_BLINDING_STATE_FULL(src_state) &&
+              !PSET_BLINDING_STATE_FULL(dst_state)))) {
+            /* We have merged or replaced blinding fields: re-validate */
+            ret = pset_output_proofs_are_valid(dst) ? WALLY_OK : WALLY_EINVAL;
         }
     }
 #endif /* BUILD_ELEMENTS */
