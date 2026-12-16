@@ -227,6 +227,7 @@ AX_CHECK_COMPILE_FLAG([-Wno-variadic-macros], [AM_CFLAGS="$AM_CFLAGS -Wno-variad
 
 if echo | "$CC" -dM -E - | grep __clang__ >/dev/null; then
     AX_CHECK_COMPILE_FLAG([-Wno-gnu-statement-expression], [AM_CFLAGS="$AM_CFLAGS -Wno-gnu-statement-expression"])
+    AX_CHECK_COMPILE_FLAG([-Wno-gnu-zero-variadic-macro-arguments], [AM_CFLAGS="$AM_CFLAGS -Wno-gnu-zero-variadic-macro-arguments"])
     AX_CHECK_COMPILE_FLAG([-Wno-zero-length-array], [AM_CFLAGS="$AM_CFLAGS -Wno-zero-length-array"])
     AX_CHECK_COMPILE_FLAG([-Wno-language-extension-token], [AM_CFLAGS="$AM_CFLAGS -Wno-language-extension-token"])
     AX_CHECK_COMPILE_FLAG([-Wno-unknown-attributes], [AM_CFLAGS="$AM_CFLAGS -Wno-unknown-attributes"])
