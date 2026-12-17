@@ -153,7 +153,6 @@ static const struct wally_tx_output *utxo_from_input(
                 /* V0: Get the UTXO output index from the global tx */
                 size_t input_index = input - psbt->inputs;
                 uint32_t output_index = psbt->tx->inputs[input_index].index;
-                output_index &= WALLY_TX_INDEX_MASK;
                 if (output_index < input->utxo->num_outputs)
                     return &input->utxo->outputs[output_index];
             }
@@ -1647,14 +1646,15 @@ int wally_psbt_find_input_spending_utxo(const struct wally_psbt *psbt,
     for (i = 0; i < psbt->num_inputs; ++i) {
         if (psbt->version == PSBT_0) {
             const struct wally_tx_input *input = &psbt->tx->inputs[i];
-            uint32_t output_index = input->index & WALLY_TX_INDEX_MASK;
-            if (output_index == utxo_index && !memcmp(input->txhash, txhash, txhash_len)) {
+            if (input->index == utxo_index &&
+                !memcmp(input->txhash, txhash, txhash_len)) {
                 *written = i + 1;
                 return WALLY_OK;
             }
         } else {
             const struct wally_psbt_input *input = &psbt->inputs[i];
-            if (input->index == utxo_index && !memcmp(input->txhash, txhash, txhash_len)) {
+            if (input->index == utxo_index &&
+                !memcmp(input->txhash, txhash, txhash_len)) {
                 *written = i + 1;
                 return WALLY_OK;
             }
@@ -1683,7 +1683,7 @@ static bool psbt_validate_utxo(const struct wally_psbt *psbt,
         uint32_t output_index;
         if (!psbt->tx || psbt->tx->num_inputs <= index)
             return false; /* Shouldn't happen! */
-        output_index = psbt->tx->inputs[index].index & WALLY_TX_INDEX_MASK;
+        output_index = psbt->tx->inputs[index].index;
         if (output_index >= utxo->num_outputs)
             return false;
     } else if (input->index >= utxo->num_outputs)
@@ -4614,6 +4614,10 @@ static int psbt_v0_to_v2(struct wally_psbt *psbt)
 {
     size_t i;
 
+    for (i = 0; i < psbt->tx->num_inputs; ++i)
+        if (psbt->tx->inputs[i].index & ~WALLY_TX_INDEX_MASK)
+            return WALLY_EINVAL; /* Can't possibly be valid for v2 */
+
     /* Upgrade to v2 */
     psbt->version = PSBT_2;
     /* v2 requires a tx version of at least 2 */
@@ -4634,7 +4638,7 @@ static int psbt_v0_to_v2(struct wally_psbt *psbt)
         struct wally_psbt_input *pi = &psbt->inputs[i];
         const struct wally_tx_input *txin = &psbt->tx->inputs[i];
         memcpy(pi->txhash, txin->txhash, sizeof(pi->txhash));
-        pi->index = txin->index & WALLY_TX_INDEX_MASK;
+        pi->index = txin->index;
         pi->sequence = txin->sequence;
     }
 
@@ -6425,7 +6429,7 @@ int wally_psbt_get_input_output_index(const struct wally_psbt *psbt, size_t inde
         return WALLY_EINVAL;
     /* Note the asymmetry here: you can get from a v0 but not set */
     if (psbt->version == PSBT_0)
-        *written = psbt->tx->inputs[index].index & WALLY_TX_INDEX_MASK;
+        *written = psbt->tx->inputs[index].index;
     else
         *written = p->index;
     return WALLY_OK;

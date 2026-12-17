@@ -103,12 +103,25 @@ static void test_change_version(const struct wally_psbt *psbt, const char *base6
         /* We have to save and restore the tx version as v1 txs
          * are upgraded to v2 when the PSBT is upgraded */
         uint32_t tx_version = psbt_clone->tx->version;
-        change_version(psbt_clone, WALLY_PSBT_VERSION_2);
-        change_version(psbt_clone, WALLY_PSBT_VERSION_0);
-        psbt_clone->tx->version = tx_version;
-        /* Likewise, the upgrade masks out-of-range prevout indices */
-        for (size_t j = 0; j < psbt->tx->num_inputs; ++j)
-            psbt_clone->tx->inputs[j].index = psbt->tx->inputs[j].index;
+        bool is_valid_for_v2 = true;
+        for (size_t j = 0; j < psbt->num_inputs; ++j) {
+            const struct wally_tx_input *txin = &psbt->tx->inputs[j];
+            uint32_t index;
+            size_t found;
+            if (wally_psbt_get_input_output_index(psbt, j, &index) != WALLY_OK ||
+                index != txin->index)
+                fail("Wrong prevout index for input %zu of %s", j, base64_in);
+            if (wally_psbt_find_input_spending_utxo(psbt, txin->txhash, WALLY_TXHASH_LEN,
+                                                    index, &found) != WALLY_OK || !found)
+                fail("Failed to find input %zu of %s", j, base64_in);
+            is_valid_for_v2 &= index <= WALLY_TX_INDEX_MASK;
+        }
+        if (is_valid_for_v2) {
+            change_version(psbt_clone, WALLY_PSBT_VERSION_2);
+            change_version(psbt_clone, WALLY_PSBT_VERSION_0);
+            psbt_clone->tx->version = tx_version;
+        } else if (wally_psbt_set_version(psbt_clone, 0, WALLY_PSBT_VERSION_2) != WALLY_EINVAL)
+            fail("Upgraded a v0 psbt with an out-of-range prevout index");
     } else if (psbt->version == WALLY_PSBT_VERSION_2) {
         /* V2 -> V0 -> V2 */
         bool has_per_input_lock = false;
