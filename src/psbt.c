@@ -4073,6 +4073,9 @@ static int combine_input(struct wally_psbt *psbt, size_t index,
         return ret;
     if (!dst->sighash && src->sighash)
         dst->sighash = src->sighash;
+    if (!for_clone &&
+        (ret = wally_psbt_input_set_sighash(dst, dst->sighash)) != WALLY_OK)
+        return ret; /* Merged sigs don't match the merged sighash */
     if (!dst->required_locktime && src->required_locktime)
         dst->required_locktime = src->required_locktime;
     if (!dst->required_lockheight && src->required_lockheight)
@@ -4374,6 +4377,10 @@ static int psbt_combine_sigs(struct wally_psbt *psbt, const struct wally_psbt *s
         const struct wally_map_item *key_sig = NULL;
 
         ret = wally_map_combine(&dst_p->signatures, &src_p->signatures);
+        if (ret == WALLY_OK) {
+            /* Ensure the signatures match the sighash */
+            ret = wally_psbt_input_set_sighash(dst_p, dst_p->sighash);
+        }
         if (ret == WALLY_OK) {
             key_sig = wally_map_get_integer(&src_p->psbt_fields, PSBT_IN_TAP_KEY_SIG);
             if (key_sig)
