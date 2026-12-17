@@ -993,13 +993,13 @@ int main(void)
         if (psbt->version == WALLY_PSBT_VERSION_0 && psbt->num_inputs && psbt->inputs[0].utxo) {
             /* Verify we can't serialize a prevout that doesn't match the global tx */
             struct wally_tx *other = NULL;
-            size_t len;
+            char *base64 = NULL;
             if (wally_psbt_get_global_tx_alloc(psbt, &other) != WALLY_OK ||
                 wally_psbt_set_input_utxo(psbt, 0, other) != WALLY_EINVAL)
                 fail("Set a v0 utxo that does not match the global tx");
             if (wally_psbt_input_set_utxo(&psbt->inputs[0], other) != WALLY_OK)
                 fail("The input-level setter cannot check a v0 utxo");
-            if (wally_psbt_get_length(psbt, 0, &len) != WALLY_EINVAL)
+            if (wally_psbt_to_base64(psbt, 0, &base64) != WALLY_EINVAL || base64)
                 fail("Serialized a v0 psbt whose utxo does not match the global tx");
             wally_tx_free(other);
         }
