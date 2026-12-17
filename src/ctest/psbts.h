@@ -577,6 +577,12 @@ static const struct psbt_test invalid_psbts[] =
     /* PSBT v0 with an output proprietary key missing its identifier */
     {"cHNidP8BADwCAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD/////AQAAAAAAAAAAAAAAAAAAAAH8AQEA", false, true},
 
+    /* PSBT v0 with an input key type above 0x02000000 */
+    {"cHNidP8BADwCAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD/////AQAAAAAAAAAAAAAAAAAABv4BAAACAQEBAAA=", false, true},
+
+    /* PSBT v0 with an output key type above 0x02000000 */
+    {"cHNidP8BADwCAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD/////AQAAAAAAAAAAAAAAAAAAAAn/////////LLsBAQA=", false, true},
+
     /* PSBT v0 with a non-canonical key length */
     {"cHNidP/9AQAAPAIAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP////8BAAAAAAAAAAAAAAAAAAAAAA==", false, true},
 
