@@ -27,6 +27,7 @@
 
 /* Max allowed item count for each internal map when parsing */
 #define PSBT_MAX_MAP_ITEMS 1000u
+#define PSBT_MAX_FIELD_TYPE 0x02000000u /* Bitcoin Core's MAX_SIZE */
 
 /* All allowed flags for wally_psbt_get_id() */
 #define PSBT_ID_ALL_FLAGS (WALLY_PSBT_ID_AS_V2 | WALLY_PSBT_ID_USE_LOCKTIME)
@@ -2458,6 +2459,8 @@ static uint64_t pull_field_type(const unsigned char **cursor, size_t *max,
     *is_pset_ft = false;
     pull_subfield_start(cursor, max, *key_len, key, key_len);
     field_type = pull_varint(key, key_len);
+    if (field_type > PSBT_MAX_FIELD_TYPE)
+        pull_failed(cursor, max); /* As Bitcoin Core's ReadCompactSize */
     if (is_pset && field_type == WALLY_PSBT_PROPRIETARY_TYPE) {
 #ifdef BUILD_ELEMENTS
         const size_t pset_key_len = pull_varlength(key, key_len);
