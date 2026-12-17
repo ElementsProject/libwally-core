@@ -4181,13 +4181,11 @@ static int combine_output(struct wally_psbt_output *dst,
             ret = WALLY_EINVAL; /* Mismatched amount or script */
         else if (is_pset) {
 #ifdef BUILD_ELEMENTS
-            const struct wally_map_item *src_p = src->pset_fields.items + src_asset - 1;
-            const struct wally_map_item *dst_p = dst->pset_fields.items + dst_asset - 1;
-            if (!dst_asset || !src_asset ||
-                dst_p->value_len != WALLY_TX_ASSET_TAG_LEN ||
-                src_p->value_len != WALLY_TX_ASSET_TAG_LEN ||
-                memcmp(dst_p->value, src_p->value, WALLY_TX_ASSET_TAG_LEN)) {
-                ret = WALLY_EINVAL; /* Mismatched asset */
+            const uint32_t ft = !dst_asset && !src_asset ? PSET_OUT_ASSET_COMMITMENT
+                                                         : PSET_OUT_ASSET;
+            if (!map_find_equal_integer(&dst->pset_fields, &src->pset_fields, ft)) {
+                /* Mismatched asset( or commitment if binded and asset was removed) */
+                ret = WALLY_EINVAL;
             }
 #endif
         }
