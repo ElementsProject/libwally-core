@@ -3419,8 +3419,11 @@ static int push_psbt_input(const struct wally_psbt *psbt,
 
     /* Non witness utxo */
     if (input->utxo) {
-        if (!psbt_validate_utxo(psbt, input, input->utxo))
-            return WALLY_EINVAL; /* Inconsistent prevout */
+        if (*cursor) {
+            /* Serializing: check prevout */
+            if (!psbt_validate_utxo(psbt, input, input->utxo))
+                return WALLY_EINVAL; /* Inconsistent prevout */
+        }
         push_psbt_key(cursor, max, PSBT_IN_NON_WITNESS_UTXO, NULL, 0);
         /* Note we don't serialize witness data for input UTXOs */
         ret = push_length_and_tx(cursor, max, input->utxo, 0);
