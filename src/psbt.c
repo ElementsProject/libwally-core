@@ -2276,7 +2276,7 @@ static uint64_t pull_le64_subfield(const unsigned char **cursor, size_t *max)
     return ret;
 }
 
-static uint64_t pull_varint_subfield(const unsigned char **cursor, size_t *max)
+static size_t pull_count_subfield(const unsigned char **cursor, size_t *max)
 {
     const unsigned char *val;
     size_t val_len;
@@ -2284,6 +2284,10 @@ static uint64_t pull_varint_subfield(const unsigned char **cursor, size_t *max)
     pull_subfield_start(cursor, max, pull_varint(cursor, max), &val, &val_len);
     ret = pull_varint(&val, &val_len);
     subfield_nomore_end(cursor, max, val, val_len);
+    if (ret > SIZE_MAX) {
+        pull_failed(cursor, max); /* Count is too large for this platform */
+        return 0;
+    }
     return ret;
 }
 
@@ -3025,10 +3029,10 @@ int wally_psbt_from_bytes(const unsigned char *bytes, size_t len,
                     ret = WALLY_EINVAL; /* Unsupported version number */
                 break;
             case PSBT_GLOBAL_INPUT_COUNT:
-                input_count = pull_varint_subfield(cursor, max);
+                input_count = pull_count_subfield(cursor, max);
                 break;
             case PSBT_GLOBAL_OUTPUT_COUNT:
-                output_count = pull_varint_subfield(cursor, max);
+                output_count = pull_count_subfield(cursor, max);
                 break;
             case PSBT_GLOBAL_TX_VERSION:
                 (*output)->tx_version = pull_le32_subfield(cursor, max);
