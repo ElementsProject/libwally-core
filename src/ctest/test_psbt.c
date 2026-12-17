@@ -328,6 +328,54 @@ static void check_signer_modifiable_flags(void)
     wally_bzero(priv_key, sizeof(priv_key));
 }
 
+static void check_combine_sighash(void)
+{
+    /* Test that combining ensures signatures match an inputs sighash */
+    static const struct {
+        uint32_t sighash, signed_sighash; /* Unsigned and signed PSBT sighashes */
+        int expected, expected_into_signed;
+    } cases[] = {
+        { 0, 0, WALLY_OK, WALLY_OK }, /* 0 signs with WALLY_SIGHASH_ALL */
+        { 0, WALLY_SIGHASH_NONE, WALLY_OK, WALLY_OK },
+        { WALLY_SIGHASH_ALL, 0, WALLY_OK, WALLY_OK },
+        /* The destination's sighash is kept if it has one */
+        { WALLY_SIGHASH_ALL, WALLY_SIGHASH_NONE, WALLY_EINVAL, WALLY_OK },
+        { WALLY_SIGHASH_NONE, 0, WALLY_EINVAL, WALLY_EINVAL },
+    };
+    unsigned char priv_key[EC_PRIVATE_KEY_LEN];
+
+    if (wally_wif_to_bytes(SIGNER_WIF, WALLY_ADDRESS_VERSION_WIF_TESTNET, 0,
+                           priv_key, sizeof(priv_key)) != WALLY_OK)
+        fail("Failed to decode signer WIF");
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        struct wally_psbt *psbt = signer_psbt(WALLY_PSBT_VERSION_2, cases[i].signed_sighash);
+        struct wally_psbt *dst, *sigs_only;
+        char *base64;
+
+        if (wally_psbt_sign(psbt, priv_key, sizeof(priv_key), 0) != WALLY_OK ||
+            wally_psbt_to_base64(psbt, WALLY_PSBT_SERIALIZE_SIGS_ONLY, &base64) != WALLY_OK ||
+            wally_psbt_from_base64(base64, WALLY_PSBT_PARSE_FLAG_LOOSE, &sigs_only) != WALLY_OK)
+            fail("Failed to get signatures for sighash case %zu", i);
+        wally_free_string(base64);
+
+        dst = signer_psbt(WALLY_PSBT_VERSION_2, cases[i].sighash);
+        if (wally_psbt_combine(dst, psbt) != cases[i].expected)
+            fail("Combining a signed PSBT: wrong result for sighash case %zu", i);
+        wally_psbt_free(dst);
+
+        dst = signer_psbt(WALLY_PSBT_VERSION_2, cases[i].sighash);
+        if (wally_psbt_combine(psbt, dst) != cases[i].expected_into_signed)
+            fail("Combining into a signed PSBT: wrong result for sighash case %zu", i);
+        if (wally_psbt_combine_ex(dst, WALLY_PSBT_COMBINE_SIGS, sigs_only) != cases[i].expected)
+            fail("Combining signatures: wrong result for sighash case %zu", i);
+        wally_psbt_free(dst);
+        wally_psbt_free(sigs_only);
+        wally_psbt_free(psbt);
+    }
+    wally_bzero(priv_key, sizeof(priv_key));
+}
+
 /* Finalizing a legacy multisig input gives OP_0 <sig>..., followed by the
  * redeem script push for P2SH only */
 static void check_finalize_legacy_multisig(void)
@@ -939,6 +987,7 @@ int main(void)
     }
 
     check_signer_modifiable_flags();
+    check_combine_sighash();
     check_finalize_legacy_multisig();
 #ifdef BUILD_ELEMENTS
     if (!tested_explicit)
