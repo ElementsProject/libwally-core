@@ -4048,7 +4048,9 @@ static int combine_input(struct wally_psbt *psbt, size_t index,
         dst->sequence = src->sequence;
 
     if (utxo_combined) {
-        ret = wally_psbt_set_input_utxo(psbt, index, src->utxo);
+        /* Clone as-is: setting would fill in the previous txid if missing */
+        ret = for_clone ? tx_clone_alloc(src->utxo, &dst->utxo) :
+              wally_psbt_set_input_utxo(psbt, index, src->utxo);
         if (ret != WALLY_OK)
             return ret;
     }

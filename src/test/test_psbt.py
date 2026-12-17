@@ -762,6 +762,13 @@ class PSBTTests(unittest.TestCase):
                 for flags, expected in ((0, WALLY_EINVAL), (FLAG_LOOSE, WALLY_OK)):
                     out = pointer(wally_psbt())
                     self.assertEqual(wally_psbt_from_bytes(raw, len(raw), flags, out), expected)
+                    if expected == WALLY_OK:
+                        # A clone is identical, i.e. its txid is missing too
+                        clone = pointer(wally_psbt())
+                        self.assertEqual(wally_psbt_clone_alloc(out, 0, clone), WALLY_OK)
+                        self.assertEqual(bytes(clone.contents.inputs[0].txhash), bytes(32))
+                        self.assertEqual(wally_psbt_combine(out, clone), WALLY_OK)
+                        wally_psbt_free(clone)
                     wally_psbt_free(out)
                 wally_psbt_free(psbt)
                 return
