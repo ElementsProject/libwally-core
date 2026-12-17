@@ -719,6 +719,14 @@ static void check_output_commitments(const struct wally_psbt *psbt_in)
         fail("Failed to serialize a blinded output");
     if (parsed->outputs[0].has_amount || !output_has_commitments(&parsed->outputs[0]))
         fail("Serializing a blinded output lost a commitment");
+    /* ... and can be combined, provided that the commitments match */
+    if (wally_psbt_combine(psbt, parsed) != WALLY_OK ||
+        !output_has_commitments(&psbt->outputs[0]))
+        fail("Failed to combine a blinded output");
+    if (wally_psbt_output_set_asset_commitment(&parsed->outputs[0], asset_commitment,
+                                               sizeof(asset_commitment)) != WALLY_OK ||
+        wally_psbt_combine(psbt, parsed) != WALLY_EINVAL)
+        fail("Combined blinded outputs with different asset commitments");
     wally_free_string(base64);
     base64 = NULL;
     wally_psbt_free(parsed);
