@@ -90,7 +90,15 @@ class PSBTTests(unittest.TestCase):
                     pre_hex = wally_tx_to_hex(tx, USE_WITNESS)[1]
                     tx_version = tx.contents.version
                     new_version = 2 if version == 0 else 0
+                    num_inputs = wally_psbt_get_num_inputs(psbt)[1]
+                    indices = [wally_psbt_get_input_output_index(psbt, i)[1]
+                               for i in range(num_inputs)]
                     ret = wally_psbt_set_version(psbt, 0, new_version)
+                    if any(index > 0x3fffffff for index in indices):
+                        # v2 doesn't allow prevout indices that can't be valid
+                        self.assertEqual((version, ret), (0, WALLY_EINVAL))
+                        wally_psbt_free(psbt)
+                        continue
                     self.assertEqual(ret, WALLY_OK)
                     ret = wally_psbt_extract(psbt, NON_FINAL, tx)
                     self.assertEqual(ret, WALLY_OK)
