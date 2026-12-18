@@ -4357,8 +4357,8 @@ static int derive_all_pubkeys(const ms_ctx *ctx, unsigned char **pubkeys_out)
 
     *pubkeys_out = NULL;
     if (ret == WALLY_OK) {
-        const size_t num_permutations = ctx->keys.num_items * ctx->num_multipaths;
-        *pubkeys_out = wally_malloc(num_permutations * EC_PUBLIC_KEY_LEN);
+        *pubkeys_out = array_calloc(ctx->keys.num_items,
+                                    (size_t)ctx->num_multipaths * EC_PUBLIC_KEY_LEN);
         if (!*pubkeys_out)
             ret = WALLY_ENOMEM;
     }
