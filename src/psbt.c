@@ -2424,7 +2424,8 @@ static bool is_valid_proprietary_key(const unsigned char *key, size_t key_len)
     ++key;
     --key_len;
     pull_skip(&key, &key_len, pull_varlength(&key, &key_len)); /* identifier */
-    pull_varint(&key, &key_len); /* subtype */
+    if (pull_varint(&key, &key_len) > PSBT_MAX_FIELD_TYPE) /* subtype */
+        return false; /* As Bitcoin Core's ReadCompactSize */
     return key != NULL;
 }
 
