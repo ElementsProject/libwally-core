@@ -120,6 +120,19 @@ write_basic_package_version_file(
     COMPATIBILITY SameMajorVersion
 )
 
+# pkg-config file: unlike autotools, secp is a separate library here
+set(prefix ${CMAKE_INSTALL_PREFIX})
+set(exec_prefix \${prefix})
+set(libdir ${CMAKE_INSTALL_FULL_LIBDIR})
+set(includedir ${CMAKE_INSTALL_FULL_INCLUDEDIR})
+set(PACKAGE_VERSION ${PROJECT_VERSION})
+set(LIBS -lsecp256k1)
+if(WALLYCORE_ENABLE_PSA_CRYPTO)
+    string(APPEND LIBS " ${WALLYCORE_PSA_CRYPTO_LIB}")
+endif()
+configure_file(wallycore.pc.in wallycore.pc @ONLY)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/wallycore.pc" DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
+
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/wallycore-config.cmake"
               "${CMAKE_CURRENT_BINARY_DIR}/wallycore-config-version.cmake" DESTINATION ${LIB_CMAKE_INSTALL_DIR}
 )
