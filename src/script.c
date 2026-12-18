@@ -108,7 +108,7 @@ static int get_push_size(const unsigned char *bytes, size_t bytes_len,
         *size_out = le32_to_cpu(data_len);
     } else
         return WALLY_EINVAL; /* Not a push */
-    if (bytes_len < opcode_len + *size_out)
+    if (*size_out > bytes_len - opcode_len)
         return WALLY_EINVAL; /* Push is longer than current script bytes */
     if (get_opcode_size)
         *size_out = opcode_len;
