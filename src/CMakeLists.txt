@@ -89,6 +89,49 @@ if(WALLYCORE_ENABLE_WASM)
     target_compile_definitions(wallycore PRIVATE WASM_BUILD=1)
 endif()
 
+if(WALLYCORE_ENABLE_SWIG_JAVA)
+    # Generate the JNI wrapper and Wally.java as the autotools build does
+    find_package(SWIG REQUIRED)
+    find_package(JNI)
+    if(NOT JAVA_INCLUDE_PATH)
+        message(FATAL_ERROR "jni.h not found, set JAVA_INCLUDE_PATH")
+    endif()
+    find_program(WALLYCORE_SED NAMES gsed sed REQUIRED)
+    set(swig_java_dir ${CMAKE_CURRENT_BINARY_DIR}/swig_java)
+    set(swig_java_wrap ${swig_java_dir}/swig_java_wrap.c)
+    if(WALLYCORE_BUILD_ELEMENTS)
+        set(swig_java_defs -DBUILD_ELEMENTS=1)
+        set(swig_java_post_args elements)
+    endif()
+    add_custom_command(
+        OUTPUT ${swig_java_wrap} ${swig_java_dir}/src/com/blockstream/libwally/Wally.java
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${swig_java_dir}
+        COMMAND ${SWIG_EXECUTABLE} -java -noproxy -package com.blockstream.libwally ${swig_java_defs}
+                -I${CMAKE_CURRENT_SOURCE_DIR} -outdir ${swig_java_dir} -o ${swig_java_wrap} swig_java/swig.i
+        COMMAND ${WALLYCORE_SED} -i -e "s/wallycoreJNI/Wally/g"
+                -e "s/ = (char \\*) (\\*jenv)->Get/ = (unsigned char \\*) (\\*jenv)->Get/g" ${swig_java_wrap}
+        # swigjavapost.sh expects the .java_in files next to the generated sources
+        COMMAND ${CMAKE_COMMAND} -E copy swig_java/jni_extra.java_in swig_java/jni_elements_extra.java_in ${swig_java_dir}
+        COMMAND ${CMAKE_COMMAND} -E chdir ${CMAKE_CURRENT_BINARY_DIR}
+                ${CMAKE_SOURCE_DIR}/tools/swigjavapost.sh ${WALLYCORE_SED} ${swig_java_post_args}
+        DEPENDS swig_java/swig.i swig_java/jni_extra.java_in swig_java/jni_elements_extra.java_in
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+        VERBATIM
+    )
+    target_sources(wallycore PRIVATE ${swig_java_wrap})
+    target_include_directories(wallycore PRIVATE ${JAVA_INCLUDE_PATH})
+    # The NDK's jni.h needs no jni_md.h, so FindJNI leaves this NOTFOUND
+    if(JAVA_INCLUDE_PATH2)
+        target_include_directories(wallycore PRIVATE ${JAVA_INCLUDE_PATH2})
+    endif()
+    target_compile_definitions(wallycore PRIVATE SWIG_JAVA_BUILD=1)
+    # The generated code type-puns
+    check_c_compiler_flag("-fno-strict-aliasing" WALLYCORE_HAVE_NO_STRICT_ALIASING)
+    if(WALLYCORE_HAVE_NO_STRICT_ALIASING)
+        set_source_files_properties(${swig_java_wrap} PROPERTIES COMPILE_OPTIONS -fno-strict-aliasing)
+    endif()
+endif()
+
 if(WALLYCORE_ENABLE_PSA_CRYPTO)
     find_library(WALLYCORE_PSA_CRYPTO_LIB NAMES tfpsacrypto mbedcrypto REQUIRED)
     target_link_libraries(wallycore PUBLIC ${WALLYCORE_PSA_CRYPTO_LIB})
