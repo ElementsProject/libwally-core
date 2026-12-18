@@ -124,8 +124,9 @@ installed.
 
 ### Building with CMake
 
-CMake builds the C library and its tests. The language bindings, the Android
-helpers, the Emscripten wasm build and the amalgamation are autotools-only.
+CMake builds the C library, its tests and optionally the Java (JNI) wrapper.
+The other language bindings, the Android helpers, the Emscripten wasm build
+and the amalgamation are autotools-only.
 
 ```
 # Initialise the libsecp sources as above, then
@@ -148,6 +149,10 @@ The options take the place of the configure options above:
   `-DWALLYCORE_ENABLE_MBED_TLS`, `-DWALLYCORE_ENABLE_PSA_CRYPTO` for their
   `--enable-` equivalents (default: FALSE).
 - `-DWALLYCORE_ENABLE_WASM` for `--enable-wasm-interface` (default: FALSE).
+- `-DWALLYCORE_ENABLE_SWIG_JAVA` for `--enable-swig-java` (default: FALSE).
+  This builds the JNI wrapper into the library and generates
+  `src/swig_java/src/com/blockstream/libwally/Wally.java` in the build
+  directory.
 - `-DBUILD_SHARED_LIBS` for a shared library (default: FALSE).
 - `-DWALLYCORE_INSTALL` to enable the install target (default: FALSE).
 
