@@ -72,7 +72,7 @@
 
 #cmakedefine WORDS_BIGENDIAN @WORDS_BIGENDIAN@
 
-#if defined (_WIN32) && !defined(_SSIZE_T_DECLARED) && !defined(_ssize_t) && !defined(ssize_t)
+#if defined (_MSC_VER) && !defined(_SSIZE_T_DECLARED) && !defined(_ssize_t) && !defined(ssize_t)
 #if defined(_WIN64)
 typedef __int64 ssize_t;
 #else
