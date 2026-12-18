@@ -44,6 +44,12 @@ if(WALLYCORE_HAVE_LINK_Z_NOW)
     target_link_options(wallycore PRIVATE -Wl,-z,now)
 endif()
 
+# The arm NEON scrypt code assigns between vector types, as configure.ac allows
+check_c_compiler_flag("-flax-vector-conversions" WALLYCORE_HAVE_LAX_VECTOR_CONVERSIONS)
+if(WALLYCORE_HAVE_LAX_VECTOR_CONVERSIONS)
+    target_compile_options(wallycore PRIVATE -flax-vector-conversions)
+endif()
+
 # Non-debug builds: Optimise and harden if the toolchain supports it
 check_c_compiler_flag("-fstack-protector-strong" WALLYCORE_HAVE_STACK_PROTECTOR)
 if(WALLYCORE_HAVE_STACK_PROTECTOR)
