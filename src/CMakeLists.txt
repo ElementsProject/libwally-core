@@ -21,6 +21,7 @@ file(
     GLOB wallycore_public_headers
     RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}
     "${CMAKE_SOURCE_DIR}/include/*.h"
+    "${CMAKE_SOURCE_DIR}/include/*.hpp"
 )
 
 # wallycore
