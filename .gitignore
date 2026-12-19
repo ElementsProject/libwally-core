@@ -18,6 +18,7 @@ Makefile.in
 aclocal.m4
 autom4te.cache/
 build
+build-wheel/
 compile
 config.guess
 config.log
@@ -55,7 +56,7 @@ tools/build-aux/m4/l*.m4
 tools/build-aux/test-driver
 tools/build-aux/*-e
 tools/build-aux/ar-lib
-src/secp256k1/build-aux/*-e
+src/secp256k1/autotools-aux/*-e
 src/secp256k1/test-suite.log
 src/secp256k1/*.log
 src/secp256k1/*.trs

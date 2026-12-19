@@ -41,9 +41,10 @@ if USE_SWIG_PYTHON
 BUILT_SOURCES = swig_python/swig_python_wrap.c
 # Append our extra wrapper code to the package
 swig_python/swig_python_wrap.c : swig_python/swig.i swig_python/python_extra.py_in
-	$(AM_V_at)$(SWIG) $(SWIG_PYTHON_OPT) $(SWIG_GEN_FLAGS) -outdir swig_python -o $@ $< && \
+	$(AM_V_at)mkdir -p swig_python/wallycore && \
+    $(SWIG) $(SWIG_PYTHON_OPT) $(SWIG_GEN_FLAGS) -I$(srcdir) -I$(srcdir)/.. -outdir swig_python -o $@ $< && \
     $(GNU_SED) -i 's/(unsigned long long const \*)/(uint64_t const \*)/g' $@ && \
-    cat swig_python/wallycore.py swig_python/python_extra.py_in > swig_python/wallycore/__init__.py && \
+    cat swig_python/wallycore.py $(srcdir)/swig_python/python_extra.py_in > swig_python/wallycore/__init__.py && \
     rm swig_python/wallycore.py
 
 clean-swig-python:
@@ -65,7 +66,7 @@ libswig_java_la_CFLAGS = -I$(top_srcdir) $(libsecp256k1_CFLAGS) $(AM_CFLAGS) $(S
 SWIG_JOPT = $(SWIG_JAVA_OPT) -outdir swig_java -noproxy -package com.blockstream.libwally
 
 swig_java/swig_java_wrap.c: swig_java/swig.i swig_java/jni_extra.java_in
-	$(AM_V_at)$(SWIG) $(SWIG_JOPT) $(SWIG_GEN_FLAGS) -o $@ $< && \
+	$(AM_V_at)$(SWIG) $(SWIG_JOPT) $(SWIG_GEN_FLAGS) -I$(srcdir) -I$(srcdir)/.. -o $@ $< && \
     $(GNU_SED) -i 's/wallycoreJNI/Wally/g' $@ && \
     $(GNU_SED) -i 's/ = (char \*) (\*jenv)->Get/ = (unsigned char \*) (\*jenv)->Get/g' $@
 
@@ -73,7 +74,7 @@ cblw=com/blockstream/libwally
 cbt=com/blockstream/test
 sjs=swig_java/src
 $(sjs)/$(cblw)/Wally.java: swig_java/swig_java_wrap.c
-	$(AM_V_at)$(top_srcdir)/tools/swigjavapost.sh @GNU_SED@ $(TOOLS_EXTRA_ARGS)
+	$(AM_V_at)SWIG_JAVA_SRC_DIR=$(srcdir)/swig_java $(top_srcdir)/tools/swigjavapost.sh @GNU_SED@ $(TOOLS_EXTRA_ARGS)
 
 JAVA_CLASSES = $(sjs)/$(cblw)/Wally.class
 
@@ -103,7 +104,7 @@ all-local: swig_java/wallycore.jar
 endif # RUN_JAVA_TESTS
 
 $(JAVA_CLASSES) &: $(JAVA_CLASSES:.class=.java)
-	$(AM_V_at)$(JAVAC) -implicit:none $(JAVAC_TARGET_OPT) -sourcepath $(sjs) $^
+	$(AM_V_at)$(JAVAC) -implicit:none $(JAVAC_TARGET_OPT) -sourcepath $(sjs) -d $(sjs) $^
 
 JAVA_TEST_OPT = --enable-native-access=ALL-UNNAMED
 JAVA_TEST = @LDPATH_VAR@=.libs $(JAVA) $(JAVA_TEST_OPT) -Djava.library.path=.libs -classpath $(sjs) com.blockstream.test.
@@ -265,7 +266,7 @@ test_elements_tx_CFLAGS = $(TESTS_CFLAGS)
 test_elements_tx_LDADD = $(lib_LTLIBRARIES) @CTEST_EXTRA_STATIC@
 endif
 
-check-local: check-libwallycore check-swig-java .WAIT check-swig-python
+check-local: check-libwallycore check-swig-java check-swig-python
 	$(AM_V_at)! grep '^int ' $(top_srcdir)/include/*.h # Missing WALLY_CORE_API
 
 if RUN_JAVA_TESTS
@@ -289,39 +290,39 @@ endif # RUN_JAVA_TESTS
 if SHARED_BUILD_ENABLED
 if RUN_PYTHON_TESTS
 check-libwallycore:
-	$(AM_V_at)$(PYTHON_TEST) test/test_address.py
-	$(AM_V_at)$(PYTHON_TEST) test/test_aes.py
-	$(AM_V_at)$(PYTHON_TEST) test/test_anti_exfil.py
-	$(AM_V_at)$(PYTHON_TEST) test/test_base58.py
-	$(AM_V_at)$(PYTHON_TEST) test/test_base64.py
-	$(AM_V_at)$(PYTHON_TEST) test/test_bech32.py
-	$(AM_V_at)$(PYTHON_TEST) test/test_bip32.py
-	$(AM_V_at)$(PYTHON_TEST) test/test_bip38.py
-	$(AM_V_at)$(PYTHON_TEST) test/test_bip39.py
-	$(AM_V_at)$(PYTHON_TEST) test/test_bip85.py
-	$(AM_V_at)$(PYTHON_TEST) test/test_coinselection.py
-	$(AM_V_at)$(PYTHON_TEST) test/test_descriptor.py
-	$(AM_V_at)$(PYTHON_TEST) test/test_ecdh.py
-	$(AM_V_at)$(PYTHON_TEST) test/test_hash.py
-	$(AM_V_at)$(PYTHON_TEST) test/test_hex.py
-	$(AM_V_at)$(PYTHON_TEST) test/test_hmac.py
-	$(AM_V_at)$(PYTHON_TEST) test/test_internal.py
-	$(AM_V_at)$(PYTHON_TEST) test/test_map.py
-	$(AM_V_at)$(PYTHON_TEST) test/test_mnemonic.py
-	$(AM_V_at)$(PYTHON_TEST) test/test_psbt.py
-	$(AM_V_at)$(PYTHON_TEST) test/test_pbkdf2.py
-	$(AM_V_at)$(PYTHON_TEST) test/test_script.py
-	$(AM_V_at)$(PYTHON_TEST) test/test_scrypt.py
-	$(AM_V_at)$(PYTHON_TEST) test/test_sign.py
-	$(AM_V_at)$(PYTHON_TEST) test/test_symmetric.py
-	$(AM_V_at)$(PYTHON_TEST) test/test_transaction.py
-	$(AM_V_at)$(PYTHON_TEST) test/test_wif.py
-	$(AM_V_at)$(PYTHON_TEST) test/test_wordlist.py
+	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_address.py
+	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_aes.py
+	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_anti_exfil.py
+	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_base58.py
+	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_base64.py
+	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_bech32.py
+	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_bip32.py
+	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_bip38.py
+	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_bip39.py
+	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_bip85.py
+	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_coinselection.py
+	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_descriptor.py
+	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_ecdh.py
+	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_hash.py
+	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_hex.py
+	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_hmac.py
+	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_internal.py
+	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_map.py
+	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_mnemonic.py
+	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_psbt.py
+	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_pbkdf2.py
+	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_script.py
+	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_scrypt.py
+	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_sign.py
+	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_symmetric.py
+	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_transaction.py
+	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_wif.py
+	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_wordlist.py
 if BUILD_ELEMENTS
-	$(AM_V_at)$(PYTHON_TEST) test/test_confidential_addr.py
-	$(AM_V_at)$(PYTHON_TEST) test/test_pegin.py
-	$(AM_V_at)$(PYTHON_TEST) test/test_pegout.py
-	$(AM_V_at)$(PYTHON_TEST) test/test_elements.py
+	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_confidential_addr.py
+	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_pegin.py
+	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_pegout.py
+	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_elements.py
 endif
 
 if USE_SWIG_PYTHON
@@ -329,20 +330,20 @@ check-swig-python:
 	$(AM_V_at)rm -rf $(top_builddir)/venv
 	$(AM_V_at)$(PYTHON) -m virtualenv $(top_builddir)/venv
 	$(AM_V_at)$(top_builddir)/venv/bin/python -m pip install $(top_srcdir)
-	$(AM_V_at)$(top_builddir)/venv/bin/python swig_python/contrib/aes.py
-	$(AM_V_at)$(top_builddir)/venv/bin/python swig_python/contrib/aes.py
-	$(AM_V_at)$(top_builddir)/venv/bin/python swig_python/contrib/bip32.py
-	$(AM_V_at)$(top_builddir)/venv/bin/python swig_python/contrib/coinselection.py
-	$(AM_V_at)$(top_builddir)/venv/bin/python swig_python/contrib/descriptor.py
-	$(AM_V_at)$(top_builddir)/venv/bin/python swig_python/contrib/mnemonic.py
-	$(AM_V_at)$(top_builddir)/venv/bin/python swig_python/contrib/psbt.py
-	$(AM_V_at)$(top_builddir)/venv/bin/python swig_python/contrib/sha.py
-	$(AM_V_at)$(top_builddir)/venv/bin/python swig_python/contrib/signmessage.py
-	$(AM_V_at)$(top_builddir)/venv/bin/python swig_python/contrib/tx.py
-	$(AM_V_at)$(top_builddir)/venv/bin/python pyexample/anti-exfil.py
+	$(AM_V_at)$(top_builddir)/venv/bin/python $(srcdir)/swig_python/contrib/aes.py
+	$(AM_V_at)$(top_builddir)/venv/bin/python $(srcdir)/swig_python/contrib/aes.py
+	$(AM_V_at)$(top_builddir)/venv/bin/python $(srcdir)/swig_python/contrib/bip32.py
+	$(AM_V_at)$(top_builddir)/venv/bin/python $(srcdir)/swig_python/contrib/coinselection.py
+	$(AM_V_at)$(top_builddir)/venv/bin/python $(srcdir)/swig_python/contrib/descriptor.py
+	$(AM_V_at)$(top_builddir)/venv/bin/python $(srcdir)/swig_python/contrib/mnemonic.py
+	$(AM_V_at)$(top_builddir)/venv/bin/python $(srcdir)/swig_python/contrib/psbt.py
+	$(AM_V_at)$(top_builddir)/venv/bin/python $(srcdir)/swig_python/contrib/sha.py
+	$(AM_V_at)$(top_builddir)/venv/bin/python $(srcdir)/swig_python/contrib/signmessage.py
+	$(AM_V_at)$(top_builddir)/venv/bin/python $(srcdir)/swig_python/contrib/tx.py
+	$(AM_V_at)$(top_builddir)/venv/bin/python $(srcdir)/pyexample/anti-exfil.py
 if BUILD_ELEMENTS
-	$(AM_V_at)$(top_builddir)/venv/bin/python swig_python/contrib/elements_tx.py
-	$(AM_V_at)$(top_builddir)/venv/bin/python pyexample/liquid/receive-send.py
+	$(AM_V_at)$(top_builddir)/venv/bin/python $(srcdir)/swig_python/contrib/elements_tx.py
+	$(AM_V_at)$(top_builddir)/venv/bin/python $(srcdir)/pyexample/liquid/receive-send.py
 endif
 else # USE_SWIG_PYTHON
 check-swig-python: ;

@@ -16,6 +16,11 @@ rm -f *~
 rm -f a.*
 rm -f aclocal.m4
 rm -rf build/
+rm -rf build-wheel/
+# "make distclean" above recreates these via the Makefile remake rule
+rm -f config.cache
+rm -f config.log
+rm -f config.status
 rm -f config.h.in
 rm -f configure
 rm -rf dist/
@@ -34,7 +39,7 @@ rm -f src/swig_python/wallycore.py
 rm -f src/swig_python/wallycore/__init__.py*
 rm -f src/swig_python/swig_python_wrap.c
 rm -rf src/.libs
-rm -f src/secp256k1/build-aux/ltmain.sh-e
+rm -f src/secp256k1/autotools-aux/ltmain.sh-e
 rm -f src/secp256k1/a.*
 rm -rf src/wasm_package/browser-dist/
 rm -f src/wasm_package/wallycore*.tgz

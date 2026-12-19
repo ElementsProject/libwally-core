@@ -1,6 +1,6 @@
 from ctypes import *
 from binascii import hexlify, unhexlify
-from os.path import isfile, abspath
+from os.path import isfile, isdir, abspath, dirname
 from os import urandom
 import platform
 
@@ -15,6 +15,11 @@ if platform.system() == 'Darwin':
     root_dir = abspath(root_dir) + '/'
 
 libwally = CDLL(root_dir + 'src/.libs/libwallycore.' + SO_EXT)
+
+# The test data lives in the source tree, which for a separate build
+# directory is not the tree the library was built in.
+if not isdir(root_dir + 'src/data'):
+    root_dir = abspath(dirname(abspath(__file__)) + '/../..') + '/'
 
 wally_free_string = libwally.wally_free_string
 wally_free_string.restype, wally_free_string.argtypes = None, [c_char_p]
