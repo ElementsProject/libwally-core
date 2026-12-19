@@ -188,7 +188,9 @@ static void check_input_prevout_setters(const struct wally_psbt *psbt_in)
     unsigned char txid[WALLY_TXHASH_LEN], other[WALLY_TXHASH_LEN], zero[WALLY_TXHASH_LEN];
     struct wally_psbt *psbt = NULL;
     struct wally_psbt_input *in;
-    struct wally_tx *utxo;
+    struct wally_tx_input *txin;
+    struct wally_tx *utxo, *tx;
+    size_t num_inputs;
 
     /* Test on a clone so the caller's PSBT is left untouched */
     psbt = checked_clone(psbt_in);
@@ -248,8 +250,29 @@ static void check_input_prevout_setters(const struct wally_psbt *psbt_in)
         !in->utxo || memcmp(in->txhash, txid, sizeof(txid)))
         fail("Failed to fill the previous txid from the utxo");
 
-    wally_tx_free(utxo);
+    /* Inputs can't be created from a tx input with an impossible index */
+    num_inputs = psbt->num_inputs;
+    if (wally_psbt_set_tx_modifiable_flags(psbt, WALLY_PSBT_TXMOD_INPUTS) != WALLY_OK ||
+        wally_tx_input_init_alloc(txid, sizeof(txid), WALLY_TX_INDEX_MASK + 1u,
+                                  0xffffffff, NULL, 0, NULL, &txin) != WALLY_OK ||
+        wally_tx_init_alloc(2, 0, 1, 0, &tx) != WALLY_OK ||
+        wally_tx_add_input(tx, txin) != WALLY_OK)
+        fail("Failed to create a tx input");
+    if (wally_psbt_add_tx_input_at(psbt, 0, 0, txin) != WALLY_EINVAL ||
+        psbt->num_inputs != num_inputs)
+        fail("Added a v2 input with an impossible output index");
     wally_psbt_free(psbt);
+    if (wally_psbt_from_tx(tx, WALLY_PSBT_VERSION_2, 0, &psbt) != WALLY_EINVAL || psbt)
+        fail("Created a v2 psbt with an impossible output index");
+    /* v0 holds the tx as-is, and can't then be upgraded */
+    if (wally_psbt_from_tx(tx, WALLY_PSBT_VERSION_0, 0, &psbt) != WALLY_OK ||
+        wally_psbt_set_version(psbt, 0, WALLY_PSBT_VERSION_2) != WALLY_EINVAL)
+        fail("Unexpected result for a v0 psbt with an impossible output index");
+    wally_psbt_free(psbt);
+
+    wally_tx_input_free(txin);
+    wally_tx_free(tx);
+    wally_tx_free(utxo);
 }
 
 /* Signing a v2 PSBT must update its modifiable flags (BIP-370), including

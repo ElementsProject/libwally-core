@@ -1957,6 +1957,8 @@ static int psbt_input_from_tx_input(struct wally_psbt *psbt,
     if (psbt->version == PSBT_0)
         return WALLY_OK; /* Nothing to do */
 
+    if (!is_pset && (txin->index & ~WALLY_TX_INDEX_MASK))
+        return WALLY_EINVAL; /* Can't possibly be valid for v2 */
     memcpy(dst->txhash, txin->txhash, WALLY_TXHASH_LEN);
     dst->index = is_pset ? txin->index & WALLY_TX_INDEX_MASK : txin->index;
     dst->sequence = txin->sequence;
