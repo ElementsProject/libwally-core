@@ -116,6 +116,19 @@ int keypair_xonly_tweak_add(secp256k1_keypair *keypair, const unsigned char *twe
     return secp256k1_keypair_xonly_tweak_add(secp256k1_context_static, keypair, tweak);
 }
 
+bool ecdsa_post_verify(const secp256k1_context *ctx, const unsigned char *msg32,
+                       const unsigned char *priv_key, const unsigned char *sig)
+{
+    secp256k1_ecdsa_signature sig_secp;
+    secp256k1_pubkey pub;
+    bool ret = pubkey_create(ctx, &pub, priv_key) &&
+               secp256k1_ecdsa_signature_parse_compact(ctx, &sig_secp, sig) &&
+               secp256k1_ecdsa_verify(ctx, &sig_secp, msg32, &pub);
+
+    wally_clear_2(&pub, sizeof(pub), &sig_secp, sizeof(sig_secp));
+    return ret;
+}
+
 #ifndef SWIG
 struct secp256k1_context_struct *wally_get_secp_context(void)
 {

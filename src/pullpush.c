@@ -162,6 +162,10 @@ uint64_t pull_varint(const unsigned char **cursor, size_t *max)
     if (!*cursor)
         return 0;
     varint_from_bytes(buf, &v);
+    if (varint_get_length(v) != len + 1) {
+        pull_failed(cursor, max); /* Non-canonical encoding */
+        return 0;
+    }
     return v;
 }
 
@@ -177,8 +181,7 @@ size_t pull_varlength(const unsigned char **cursor, size_t *max)
     uint64_t len = pull_varint(cursor, max);
 
     if (len > *max) {
-        /* Impossible length. */
-        pull_failed(cursor, max);
+        pull_failed(cursor, max); /* Impossible length */
         return 0;
     }
     return len;
@@ -195,12 +198,14 @@ void pull_varint_buff(const unsigned char **cursor, size_t *max,
                       const unsigned char **dst, size_t *len)
 {
     uint64_t varint_len = pull_varint(cursor, max);
+    if (varint_len > *max)
+        pull_failed(cursor, max); /* Impossible length */
     *len = varint_len;
     *dst = pull_skip(cursor, max, varint_len);
 }
 
 void pull_subfield_start(const unsigned char *const *cursor, const size_t *max,
-                         size_t subfield_len,
+                         uint64_t subfield_len,
                          const unsigned char **subcursor, size_t *submax)
 {
     if (subfield_len > *max) {

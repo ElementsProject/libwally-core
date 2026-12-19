@@ -1,3 +1,4 @@
+import base64
 import json
 import unittest
 from util import *
@@ -89,7 +90,15 @@ class PSBTTests(unittest.TestCase):
                     pre_hex = wally_tx_to_hex(tx, USE_WITNESS)[1]
                     tx_version = tx.contents.version
                     new_version = 2 if version == 0 else 0
+                    num_inputs = wally_psbt_get_num_inputs(psbt)[1]
+                    indices = [wally_psbt_get_input_output_index(psbt, i)[1]
+                               for i in range(num_inputs)]
                     ret = wally_psbt_set_version(psbt, 0, new_version)
+                    if any(index > 0x3fffffff for index in indices):
+                        # v2 doesn't allow prevout indices that can't be valid
+                        self.assertEqual((version, ret), (0, WALLY_EINVAL))
+                        wally_psbt_free(psbt)
+                        continue
                     self.assertEqual(ret, WALLY_OK)
                     ret = wally_psbt_extract(psbt, NON_FINAL, tx)
                     self.assertEqual(ret, WALLY_OK)
@@ -183,6 +192,18 @@ class PSBTTests(unittest.TestCase):
                 wally_psbt_free(src)
             self.assertEqual(self.to_base64(psbt), case['result'])
             wally_psbt_free(psbt)
+
+        # Signature-only combining also merges taproot leaf signatures, and
+        # updates the modifiable flags for those added
+        first, second = JSON['combiner'][-1]['psbts']
+        psbt, src = self.parse_base64(first), self.parse_base64(second)
+        sigs_only = self.parse_base64(self.to_base64(src, flags=0x2), flags=0x2)
+        self.assertEqual(psbt.contents.tx_modifiable_flags, 1)
+        self.assertEqual(WALLY_OK, wally_psbt_combine_ex(psbt, 0x1, sigs_only))
+        self.assertEqual(psbt.contents.inputs[0].taproot_leaf_signatures.num_items, 2)
+        self.assertEqual(psbt.contents.tx_modifiable_flags, 0)
+        for p in (psbt, src, sigs_only):
+            wally_psbt_free(p)
 
         # Invalid cases
         psbt = self.parse_base64(JSON['combiner'][0]['psbts'][0])
@@ -727,6 +748,52 @@ class PSBTTests(unittest.TestCase):
             ret = malloc_fail_loop(lambda: wally_psbt_from_base64(case['psbt'], 0, psbt))
             self.assertEqual(ret, WALLY_OK) # Parsed without failing
             wally_psbt_free(psbt)
+
+    def test_loose_missing_txid(self):
+        """Test loosely parsing an input with a utxo but no previous txid"""
+        FLAG_LOOSE = 0x2 # WALLY_PSBT_PARSE_FLAG_LOOSE
+        for case in JSON['valid']:
+            psbt = self.parse_base64(case['psbt'])
+            p = psbt.contents
+            if p.version == 2 and p.num_inputs and p.inputs[0].utxo:
+                # Remove PSBT_IN_PREVIOUS_TXID from the first input
+                field = b'\x01\x0e\x20' + bytes(p.inputs[0].txhash)
+                raw = base64.b64decode(case['psbt']).replace(field, b'', 1)
+                for flags, expected in ((0, WALLY_EINVAL), (FLAG_LOOSE, WALLY_OK)):
+                    out = pointer(wally_psbt())
+                    self.assertEqual(wally_psbt_from_bytes(raw, len(raw), flags, out), expected)
+                    if expected == WALLY_OK:
+                        # A clone is identical, i.e. its txid is missing too
+                        clone = pointer(wally_psbt())
+                        self.assertEqual(wally_psbt_clone_alloc(out, 0, clone), WALLY_OK)
+                        self.assertEqual(bytes(clone.contents.inputs[0].txhash), bytes(32))
+                        self.assertEqual(wally_psbt_combine(out, clone), WALLY_OK)
+                        wally_psbt_free(clone)
+                    wally_psbt_free(out)
+                wally_psbt_free(psbt)
+                return
+            wally_psbt_free(psbt)
+        self.fail('Failed to find a test case')
+
+    def test_psbt_map_item_limit(self):
+        """Test that a PSBT with too many unknown map items fails to parse"""
+        raw = base64.b64decode(JSON['valid'][0]['psbt'])
+        def with_unknowns(n):
+            # Prepend n unknown global entries: key type 0x10, unique 2-byte suffix, empty value
+            entries = b''.join(b'\x03\x10' + i.to_bytes(2, 'big') + b'\x00' for i in range(n))
+            return raw[:5] + entries + raw[5:]
+        for n, expected in ((1000, WALLY_OK), (1001, WALLY_EINVAL)):
+            buf = with_unknowns(n)
+            psbt = pointer(wally_psbt())
+            self.assertEqual(wally_psbt_from_bytes(buf, len(buf), 0, psbt), expected)
+            wally_psbt_free(psbt)
+
+        # Repeated unknown keys are rejected
+        dup = b'\x03\x10\x00\x01\x00' * 2 # Same unknown key twice
+        buf = raw[:5] + dup + raw[5:]
+        ret = wally_psbt_from_bytes(buf, len(buf), 0, pointer(wally_psbt()))
+        self.assertEqual(ret, WALLY_EINVAL)
+
 
 if __name__ == '__main__':
     unittest.main()

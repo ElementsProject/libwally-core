@@ -103,7 +103,7 @@ int pull_witness(const unsigned char **cursor, size_t *max,
  * been parsed.  If *subcursor is NULL, it's equivalent to pull_failed.
  */
 void pull_subfield_start(const unsigned char *const *cursor, const size_t *max,
-                         size_t subfield_len,
+                         uint64_t subfield_len,
                          const unsigned char **subcursor, size_t *submax);
 
 void pull_subfield_end(const unsigned char **cursor, size_t *max,

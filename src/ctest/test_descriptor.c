@@ -1054,7 +1054,7 @@ static const descriptor_test g_descriptor_cases[] = {
         "", VARS_STD
     }, {
         /* Note that core accepts invalid older values with a warning,
-         * likey for back-compat. Wally rejects them as dangerous. */
+         * likely for back-compat. Wally rejects them as dangerous. */
         "miniscript - older too large (blocks)",
         "older(65536)",
         WALLY_NETWORK_NONE, 0, 0, 0, NULL, WALLY_MINISCRIPT_ONLY,
@@ -1067,6 +1067,12 @@ static const descriptor_test g_descriptor_cases[] = {
         NULL,
         "", VARS_STD
     }, {
+        "miniscript - older value may not have wrappers",
+        "older(v:1)",
+        WALLY_NETWORK_NONE, 0, 0, 0, NULL, WALLY_MINISCRIPT_ONLY,
+        NULL,
+        "", VARS_STD
+    }, {
         "miniscript - Rust-miniscript context test",
         "or_i(pk(uncompressed),pk(uncompressed))",
         WALLY_NETWORK_NONE, 0, 0, 0, NULL, WALLY_MINISCRIPT_ONLY,
@@ -1074,13 +1080,19 @@ static const descriptor_test g_descriptor_cases[] = {
         "", VARS_STD
     }, {
         "miniscript - Threshold greater than the number of policies",
-        "thresh(3,c:pk_k(03d30199d74fb5a22d47b6e054e2f378cedacffcb89904a61d75d0dbd407143e65),sc:pk_k(03fff97bd5755eeea420453a14355235d382f6472f8568a18b2f057a1460297556))",
+        "thresh(3,c:pk_k(key_1),sc:pk_k(key_2))",
         WALLY_NETWORK_NONE, 0, 0, 0, NULL, WALLY_MINISCRIPT_ONLY,
         NULL,
         "", VARS_STD
     }, {
-        "miniscript - Threshold of 0 is not allowed",
-        "thresh(0,c:pk_k(03d30199d74fb5a22d47b6e054e2f378cedacffcb89904a61d75d0dbd407143e65),sc:pk_k(03fff97bd5755eeea420453a14355235d382f6472f8568a18b2f057a1460297556))",
+        "miniscript - thresh threshold of 0 is not allowed",
+        "thresh(0,c:pk_k(key_1),sc:pk_k(key_2))",
+        WALLY_NETWORK_NONE, 0, 0, 0, NULL, WALLY_MINISCRIPT_ONLY,
+        NULL,
+        "", VARS_STD
+     }, {
+        "miniscript - thresh threshold may not have wrappers",
+        "thresh(v:1,c:pk_k(key_1),sc:pk_k(key_2))",
         WALLY_NETWORK_NONE, 0, 0, 0, NULL, WALLY_MINISCRIPT_ONLY,
         NULL,
         "", VARS_STD
@@ -1404,6 +1416,13 @@ static const descriptor_test g_descriptor_cases[] = {
         "20b71aa79cab0ae2d83b82d44cbdc23f5dcca3797e8ba622c4e45a8f7dce28ba0eac",
         "", VARS_STD
     }, {
+        /* WALLY_MINISCRIPT_TAPSCRIPT implies WALLY_MINISCRIPT_ONLY */
+        "miniscript - pk_k tapscript x-only (MINISCRIPT_TAPSCRIPT only)",
+        "c:pk_k(x_only)",
+        WALLY_NETWORK_NONE, 0, 0, 0, NULL, WALLY_MINISCRIPT_TAPSCRIPT,
+        "20b71aa79cab0ae2d83b82d44cbdc23f5dcca3797e8ba622c4e45a8f7dce28ba0eac",
+        "", VARS_STD
+    }, {
         "miniscript - taproot raw pubkey",
         "c:pk_k(daed4f2be3a8bf278e70132fb0beb7522f570e144bf615c07e996d443dee8729)",
         WALLY_NETWORK_NONE, 0, 0, 0, NULL, WALLY_MINISCRIPT_ONLY | WALLY_MINISCRIPT_TAPSCRIPT,
@@ -1433,9 +1452,32 @@ static const descriptor_test g_descriptor_cases[] = {
         "multi_a(1,key_local,key_remote)",
         WALLY_NETWORK_NONE, 0, 0, 0, NULL, WALLY_MINISCRIPT_ONLY, NULL, "", VARS_STD
     }, {
-        "miniscript errchk - multi tapscript",
+        "miniscript errchk - multi as tapscript",
         "multi(1,key_local,key_remote)",
         WALLY_NETWORK_NONE, 0, 0, 0, NULL, WALLY_MINISCRIPT_ONLY | WALLY_MINISCRIPT_TAPSCRIPT, NULL, "", VARS_STD
+    }, {
+        "miniscript errchk - wpkh as tapscript",
+        "wpkh(key_1)",
+        WALLY_NETWORK_NONE, 0, 0, 0, NULL, WALLY_MINISCRIPT_TAPSCRIPT, NULL, "", VARS_STD
+    }, {
+        "miniscript errchk - combo as tapscript",
+        "combo(key_1)",
+        WALLY_NETWORK_NONE, 0, 0, 0, NULL, WALLY_MINISCRIPT_TAPSCRIPT, NULL, "", VARS_STD
+    }, {
+        "miniscript errchk - wsh as tapscript",
+        "wsh(c:pk_k(key_1))",
+        WALLY_NETWORK_NONE, 0, 0, 0, NULL, WALLY_MINISCRIPT_TAPSCRIPT, NULL, "", VARS_STD
+    }, {
+        "miniscript errchk - sh as tapscript",
+        "sh(v:pk(key_1))",
+        WALLY_NETWORK_NONE, 0, 0, 0, NULL, WALLY_MINISCRIPT_TAPSCRIPT, NULL, "", VARS_STD
+    }, {
+        "miniscript - pk as tapscript",
+        "pk(key_1)",
+        WALLY_NETWORK_NONE, 0, 0, 0, NULL, WALLY_MINISCRIPT_TAPSCRIPT,
+        /* [x-only] CHECKSIG */
+        "208bc7431d9285a064b0328b6333f3a20b86664437b6de8f4e26e6bbdee258f048ac",
+        "", VARS_STD
     }, {
         "miniscript - pkh x-only tapscript",
         "pkh(x_only)",
@@ -1832,7 +1874,7 @@ static const descriptor_test g_descriptor_cases[] = {
         "pk(uncompresseduncompressed)",
         WALLY_NETWORK_BITCOIN_MAINNET, 0, 0, 0, NULL, 0, NULL, "", VARS_STD
     },{
-        "descriptor - pk - x-only child",
+        "descriptor - pk - x-only child, non tapscript context",
         "pk(x_only)",
         WALLY_NETWORK_BITCOIN_MAINNET, 0, 0, 0, NULL, 0, NULL, "", VARS_STD
     },{
@@ -1885,19 +1927,23 @@ static const descriptor_test g_descriptor_cases[] = {
         WALLY_NETWORK_BITCOIN_MAINNET, 0, 0, 0, NULL, 0, NULL, "", VARS_STD
     },{
         "descriptor - multi - no threshold",
-        "multi(022f8bde4d1a07209355b4a7250a5c5128e88b84bddc619ab7cba8d569b240efe4,025cbdf0646e5db4eaa398f365f2ea7a0e3d419b7e0330e39ce92bddedcac4f9bc)",
+        "multi(key_1,key_2)",
         WALLY_NETWORK_BITCOIN_MAINNET, 0, 0, 0, NULL, 0, NULL, "", VARS_STD
     },{
         "descriptor - multi - zero threshold",
-        "multi(0,022f8bde4d1a07209355b4a7250a5c5128e88b84bddc619ab7cba8d569b240efe4)",
+        "multi(0,key_1)",
         WALLY_NETWORK_BITCOIN_MAINNET, 0, 0, 0, NULL, 0, NULL, "", VARS_STD
     },{
         "descriptor - multi - negative threshold",
-        "multi(-1,022f8bde4d1a07209355b4a7250a5c5128e88b84bddc619ab7cba8d569b240efe4)",
+        "multi(-1,key_1)",
         WALLY_NETWORK_BITCOIN_MAINNET, 0, 0, 0, NULL, 0, NULL, "", VARS_STD
     },{
         "descriptor - multi - too-high threshold",
-        "multi(2,022f8bde4d1a07209355b4a7250a5c5128e88b84bddc619ab7cba8d569b240efe4)",
+        "multi(2,key_1)",
+        WALLY_NETWORK_BITCOIN_MAINNET, 0, 0, 0, NULL, 0, NULL, "", VARS_STD
+    },{
+        "descriptor - multi - wrapper on threshold",
+        "multi(v:2,key_1,key_2)",
         WALLY_NETWORK_BITCOIN_MAINNET, 0, 0, 0, NULL, 0, NULL, "", VARS_STD
     },{
         "descriptor - multi - non-key child",
@@ -3423,6 +3469,13 @@ static const struct address_test {
         0, 0, 0,
         ADDR("bcrt1pkud2089tpt3dswuz63xtms3lthx2x7t73wnz938yt28hmn3ghg8qvxhwkz")
     }, {
+        /* rawtr() is not tweaked, so (unlike tr()) it needs no el prefix */
+        "address - rawtr (x-only) - liquidv1",
+        "rawtr(x_only)",
+        WALLY_NETWORK_LIQUID,
+        0, 0, 0,
+        ADDR("ex1pkud2089tpt3dswuz63xtms3lthx2x7t73wnz938yt28hmn3ghg8q2cqje3")
+    }, {
         "address list - rawtr (0-4)",
         "rawtr([59d1f3b0/86'/1'/0']tpubDC2Q4xK4XH72Gow34bNSZpx7uPcg1gfu6hPACSSieETYzpWgywMLmi2Yz9STA2Nrif3Yav7jvkzSj8q3nDKjjQrEfRYckUj5jsadYCdCw1C/0/*)#2k4we0vv",
         WALLY_NETWORK_BITCOIN_REGTEST,
@@ -3865,6 +3918,47 @@ static const struct address_test {
     }
 };
 
+/* Check a descriptor is internally consistent after parsing */
+static bool check_parsed_descriptor(const struct wally_descriptor *descriptor)
+{
+    uint32_t num_keys, features, key_features;
+    bool have_xonly, is_taproot;
+    int ret;
+
+    ret = wally_descriptor_get_num_keys(descriptor, &num_keys);
+    if (!check_ret("get_num_keys", ret, WALLY_OK))
+        return false;
+
+    if (num_keys) {
+        /* The presence of x-only keys must match descriptor
+         * taproot-ness and vice-versa */
+        ret = wally_descriptor_get_features(descriptor, &features);
+        if (!check_ret("get_features", ret, WALLY_OK))
+            return false;
+
+        have_xonly = (features & WALLY_MS_IS_X_ONLY) != 0;
+        is_taproot = (features & (WALLY_MS_IS_TAPROOT|WALLY_MS_IS_TAPSCRIPT)) != 0;
+        if (have_xonly != is_taproot) {
+            /* Inconsistent - should not happen! */
+            check_ret("xonly vs taproot", WALLY_ERROR, WALLY_OK);
+            return false;
+        }
+
+        /* Every keys x-only-ness must match the descriptor x-only-ness */
+        for (size_t i = 0; i < num_keys; ++i) {
+            ret = wally_descriptor_get_key_features(descriptor, i, & key_features);
+            if (!check_ret("get_key_features", ret, WALLY_OK))
+                return false;
+            if (have_xonly != ((key_features & WALLY_MS_IS_X_ONLY) != 0)) {
+                /* Inconsistent - should not happen! */
+                check_ret("xonly vs key", WALLY_ERROR, WALLY_OK);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 static bool check_descriptor_to_script(const descriptor_test* test)
 {
     struct wally_descriptor *descriptor;
@@ -3893,6 +3987,8 @@ static bool check_descriptor_to_script(const descriptor_test* test)
         if (expected_ret != WALLY_OK)
             return true;
     }
+    if (!check_parsed_descriptor(descriptor))
+        return false;
 
     /* Test script generation */
     upper_limit = default_script_len;
@@ -3942,30 +4038,25 @@ static bool check_descriptor_to_script(const descriptor_test* test)
     if (ret == WALLY_OK && written > script_len) {
         printf("descriptor_to_script: wrote more than computed length:\n");
         printf("%s: %d vs %d!\n", test->name, (int)written, (int)script_len);
-        ret = false;
-        goto end;
+        return false;
     }
-    if (!check_ret("descriptor_to_script", ret, expected_ret)) {
-        ret = false;
-        goto end;
-    }
+    if (!check_ret("descriptor_to_script", ret, expected_ret))
+        return false;
+
     if (expected_ret != WALLY_OK) {
-        /* Failure case: stop testing here */
-        ret = true;
-        goto end;
+        wally_descriptor_free(descriptor);
+        free(script);
+        return true; /* Failure case: stop testing here */
     }
 
     if (upper_limit < written) {
         printf("descriptor_to_script: computed < written\n");
-        ret = false;
-        goto end;
+        return false;
     }
 
     ret = wally_descriptor_get_features(descriptor, &features);
-    if (!check_ret("descriptor_get_features", ret, WALLY_OK)) {
-        ret = false;
-        goto end;
-    }
+    if (!check_ret("descriptor_get_features", ret, WALLY_OK))
+        return false;
 
     if (!(features & WALLY_MS_IS_TAPROOT)) {
         /* Taptree functions fail for non-tr() expressions, including
@@ -3974,58 +4065,49 @@ static bool check_descriptor_to_script(const descriptor_test* test)
         size_t control_block_len;
         ret = wally_descriptor_get_taproot_merkle_root(descriptor, 0, 0, 0,
                                                        merkle_root, sizeof(merkle_root));
-        if (!check_ret("get_taproot_merkle_root", ret, WALLY_EINVAL)) {
-            ret = false;
-            goto end;
-        }
+        if (!check_ret("get_taproot_merkle_root", ret, WALLY_EINVAL))
+            return false;
+
         ret = wally_descriptor_get_taproot_control_block_len(descriptor, 0, 0, 0, 0,
                                                              &control_block_len);
-        if (!check_ret("get_taproot_control_block_len", ret, WALLY_EINVAL)) {
-            ret = false;
-            goto end;
-        }
+        if (!check_ret("get_taproot_control_block_len", ret, WALLY_EINVAL))
+            return false;
     }
 
     len_ret = wally_descriptor_to_script_get_maximum_length(descriptor,
                                                             0, 0, 0, 0, 0, 0,
                                                             &max_written);
     if (!check_ret("descriptor_to_script_get_maximum_length", len_ret, WALLY_OK) ||
-        max_written < written) {
-        ret = false;
-        goto end;
-    }
+        max_written < written)
+        return false;
 
     if (upper_limit > max_written) {
         printf("descriptor_to_script: computed %d > max written %d\n",
                (int)upper_limit, (int)max_written);
-        ret = false;
-        goto end;
+        return false;
     }
 
     ret = wally_descriptor_get_checksum(descriptor, 0, &checksum);
-    if (!check_ret("descriptor_get_checksum", ret, WALLY_OK)) {
-        ret = false;
-        goto end;
-    }
+    if (!check_ret("descriptor_get_checksum", ret, WALLY_OK))
+        return false;
 
     ret = wally_descriptor_canonicalize(descriptor, 0, &canonical);
     wally_free_string(canonical);
-    if (!check_ret("descriptor_canonicalize", ret, WALLY_OK)) {
-        ret = false;
-        goto end;
-    }
+    if (!check_ret("descriptor_canonicalize", ret, WALLY_OK))
+        return false;
 
     ret = check_varbuff("descriptor_to_script", script, written, test->script) &&
-          (!*test->checksum || !strcmp(checksum, test->checksum));
-    if (!ret)
+                        (!*test->checksum || !strcmp(checksum, test->checksum));
+    if (!ret) {
         printf("descriptor_to_script:  expected checksum [%s], got [%s]\n",
                test->checksum, checksum);
+        return false;
+    }
 
     wally_free_string(checksum);
-end:
     wally_descriptor_free(descriptor);
     free(script);
-    return !!ret;
+    return true;
 }
 
 static bool check_descriptor_to_address(const struct address_test *test)
@@ -4048,6 +4130,9 @@ static bool check_descriptor_to_address(const struct address_test *test)
         if (expected_ret != WALLY_OK)
             return true;
     }
+
+    if (!check_parsed_descriptor(descriptor))
+        return false;
 
     ret = wally_descriptor_to_addresses(descriptor, test->variant,
                                         test->multi_index, test->child_num,
@@ -4097,6 +4182,9 @@ static bool check_taproot_descriptor(const taproot_descriptor_test* tr_test)
             return false;
         if (expected_ret != WALLY_OK)
             continue;
+
+        if (!check_parsed_descriptor(descriptor))
+            return false;
 
         /* The internal key is always key index 0 */
         ret = wally_descriptor_derive_bip32_key_alloc(descriptor, 0,
@@ -4457,7 +4545,9 @@ static bool check_sanity(void)
         if (!check_ret("allow insane", ret, WALLY_OK)) {
             printf("[%s] allow insane failed!\n", cases[i].descriptor);
             tests_ok = false;
-        }
+        } else if (!check_parsed_descriptor(descriptor))
+            tests_ok = false;
+
         wally_descriptor_free(descriptor);
     }
     return tests_ok;

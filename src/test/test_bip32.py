@@ -354,7 +354,7 @@ class BIP32Tests(unittest.TestCase):
 
     def test_key_init(self):
         # Note we test bip32_key_init_alloc: it calls bip32_key_init internally
-        _, _, priv = self.create_master_pub_priv()
+        master, _, priv = self.create_master_pub_priv()
 
         ver, depth, num = priv.version, priv.depth, priv.child_num
         cc, cc_len = make_cbuffer(h(priv.chain_code))
@@ -387,6 +387,76 @@ class BIP32Tests(unittest.TestCase):
             call_args[idx] = new_val
             ret = bip32_key_init_alloc(*call_args)
             self.assertEqual(ret, WALLY_OK if ok else WALLY_EINVAL)
+            if ok:
+                bip32_key_free(key_out)
+
+        # The private key is authoritative: a non-zero pub key or hash160 that
+        # does not match it must be rejected, as must an invalid private key
+        master_pub, _ = make_cbuffer(h(master.pub_key))
+        master_h160, _ = make_cbuffer(h(master.hash160))
+        zero_pub, _ = make_cbuffer('00' * 33)
+        zero_h160, _ = make_cbuffer('00' * 20)
+        zero_priv, _ = make_cbuffer('00' * 32)
+        # secp256k1 group order G and G + 5, both invalid keys
+        G = 'FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141'
+        g_priv, _ = make_cbuffer(G)
+        over_priv, _ = make_cbuffer(G[:-1] + '6')
+        # pubkey for (over_priv % G) == 5, to ensure it isn't silently reduced.
+        five_pub, five_pub_len = make_cbuffer('00' * 33)
+        wally_ec_public_key_from_private_key('00' * 31 + '05', 32,
+                                             five_pub, five_pub_len)
+        key_diffs = [
+            (5, master_pub),   # Pub key of a different private key
+            (9, master_h160),  # Hash160 of a different pub key
+            (7, zero_priv),    # All-zero private key
+            (7, g_priv),       # Private key equal to the group order
+            (7, over_priv),    # Private key equal to the group order + 5
+        ]
+        for idx, new_val in key_diffs:
+            call_args = copy.deepcopy(valid_args) + [byref(key_out)]
+            call_args[idx] = new_val
+            self.assertEqual(bip32_key_init_alloc(*call_args), WALLY_EINVAL)
+
+        # An all-zero pub key or hash160 is treated as absent and computed
+        for idx, zero_val in ((5, zero_pub), (9, zero_h160)):
+            call_args = copy.deepcopy(valid_args) + [byref(key_out)]
+            call_args[idx] = zero_val
+            self.assertEqual(bip32_key_init_alloc(*call_args), WALLY_OK)
+            self.assertEqual(h(key_out.contents.pub_key), h(priv.pub_key))
+            self.assertEqual(h(key_out.contents.hash160), h(priv.hash160))
+            bip32_key_free(key_out)
+
+        # Public key versions:
+        off_curve, _ = make_cbuffer('02' + '00' * 31 + '05') # x=5 has no point on the curve
+        pub_cases = [
+            (pub_key,    h160,        None,        WALLY_OK),     # Valid pub key and hash
+            (pub_key,    master_h160, None,        WALLY_EINVAL), # Hash160 of a different pub key
+            (off_curve,  None,        None,        WALLY_EINVAL), # Not a point on the curve
+            (zero_pub,   None,        None,        WALLY_EINVAL), # Nothing to use or compute
+            (None,       None,        None,        WALLY_EINVAL), # No key material given
+            (None,       None,        priv_key,    WALLY_OK),     # Pub key derived from the private key
+            (None,       None,        over_priv,   WALLY_EINVAL), # Private key equal to the group order + 5
+            (five_pub,   None,        over_priv,   WALLY_EINVAL), # Not reduced to the key '5'
+            (pub_key,    h160,        priv_key,    WALLY_OK),     # Private key agrees with the pub key
+            (master_pub, master_h160, priv_key,    WALLY_EINVAL), # Private key disagrees with the pub key
+            (pub_key,    h160,        zero_priv,   WALLY_OK),     # zero private key is ignored
+            (zero_pub,   None,        priv_key,    WALLY_OK),     # Zero pub key is computed from private key
+            (zero_pub,   None,        zero_priv,   WALLY_EINVAL), # No pub key to use or compute
+        ]
+        for pb, hh, pv, expected in pub_cases:
+            call_args = copy.deepcopy(valid_args) + [byref(key_out)]
+            call_args[0] = VER_MAIN_PUBLIC
+            call_args[5], call_args[6] = pb, 0 if pb is None else 33
+            call_args[7], call_args[8] = pv, 0 if pv is None else 32
+            call_args[9], call_args[10] = hh, 0 if hh is None else 20
+            ret = bip32_key_init_alloc(*call_args)
+            self.assertEqual(ret, expected)
+            if ret == WALLY_OK:
+                # Private key must be zeroed out
+                self.assertEqual(h(key_out.contents.priv_key), EMPTY_PRIV_KEY)
+                self.assertEqual(h(key_out.contents.pub_key), h(priv.pub_key))
+                self.assertEqual(h(key_out.contents.hash160), h(priv.hash160))
+                bip32_key_free(key_out)
 
     def test_bip32_vectors(self):
         self.do_test_vector(vec_1)

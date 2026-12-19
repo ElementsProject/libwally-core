@@ -153,8 +153,10 @@ struct wally_psbt {
  * Set the previous txid in an input.
  *
  * :param input: The input to update.
- * :param txhash: The previous hash for this input.
- * :param txhash_len: Length of ``txhash`` in bytes. Must be `WALLY_TXHASH_LEN`.
+ * :param txhash: The previous txid for this input, or NULL to clear it.
+ * :param txhash_len: Length of ``txhash`` in bytes. Must be `WALLY_TXHASH_LEN` or 0.
+ *
+ * .. note:: `txhash` is validated against any non-witness UTXO present.
  */
 WALLY_CORE_API int wally_psbt_input_set_previous_txid(
     struct wally_psbt_input *input,
@@ -166,6 +168,8 @@ WALLY_CORE_API int wally_psbt_input_set_previous_txid(
  *
  * :param input: The input to update.
  * :param index: The index of the spent output for this input.
+ *
+ * .. note:: `index` is validated against any non-witness UTXO present.
  */
 WALLY_CORE_API int wally_psbt_input_set_output_index(
     struct wally_psbt_input *input,
@@ -190,10 +194,14 @@ WALLY_CORE_API int wally_psbt_input_clear_sequence(
     struct wally_psbt_input *input);
 
 /**
- * Set the utxo in an input.
+ * Set the non-witness utxo in an input.
  *
  * :param input: The input to update.
- * :param utxo: The (non witness) utxo for this input if it exists.
+ * :param utxo: The non-witness utxo for this input if it exists.
+ *
+ * .. note:: `utxo` is validated against any previous txid/output index
+ *|    present (non-v0 only). Prefer `wally_psbt_set_input_utxo` which
+ *|    validates more thoroughly and handles v0 also.
  */
 WALLY_CORE_API int wally_psbt_input_set_utxo(
     struct wally_psbt_input *input,
@@ -476,12 +484,13 @@ WALLY_CORE_API int wally_psbt_input_clear_required_lockheight(
 
 #ifndef WALLY_ABI_NO_ELEMENTS
 /**
- * Set the unblinded amount in an input.
+ * Set the unblinded explicit amount in an input.
  *
  * :param input: The input to update.
  * :param amount: The amount of the input.
  *
  * .. note:: This operates on the PSET field ``PSBT_ELEMENTS_IN_EXPLICIT_VALUE``.
+ *|    Consider using `wally_psbt_input_generate_explicit_proofs` instead.
  */
 WALLY_CORE_API int wally_psbt_input_set_amount(
     struct wally_psbt_input *input,
@@ -520,6 +529,9 @@ WALLY_CORE_API int wally_psbt_input_get_amount_rangeproof_len(
  * :param input: The input to update.
  * :param rangeproof: The explicit amount rangeproof.
  * :param rangeproof_len: Size of ``rangeproof`` in bytes.
+ *
+ * .. note:: The proof is only serialized if an explicit amount is set as
+ *           well, see `wally_psbt_input_set_amount`.
  */
 WALLY_CORE_API int wally_psbt_input_set_amount_rangeproof(
     struct wally_psbt_input *input,
@@ -527,7 +539,7 @@ WALLY_CORE_API int wally_psbt_input_set_amount_rangeproof(
     size_t rangeproof_len);
 
 /**
- * Clear the explicit amount rangeproof in an input.
+ * Clear the explicit amount rangeproof and amount in an input.
  *
  * :param input: The input to update.
  */
@@ -567,6 +579,9 @@ WALLY_CORE_API int wally_psbt_input_get_asset_len(
  * :param input: The input to update.
  * :param asset: The explicit asset tag.
  * :param asset_len: Size of ``asset`` in bytes. Must be `ASSET_TAG_LEN`.
+ *
+ * .. note:: This operates on the PSET field ``PSBT_ELEMENTS_IN_EXPLICIT_ASSET``.
+ *|    Consider using `wally_psbt_input_generate_explicit_proofs` instead.
  */
 WALLY_CORE_API int wally_psbt_input_set_asset(
     struct wally_psbt_input *input,
@@ -574,7 +589,7 @@ WALLY_CORE_API int wally_psbt_input_set_asset(
     size_t asset_len);
 
 /**
- * Clear the explicit asset tag in an input.
+ * Clear the explicit asset tag and asset surjection proof in an input.
  *
  * :param input: The input to update.
  */
@@ -614,6 +629,9 @@ WALLY_CORE_API int wally_psbt_input_get_asset_surjectionproof_len(
  * :param input: The input to update.
  * :param surjectionproof: The explicit asset surjection proof.
  * :param surjectionproof_len: Size of ``surjectionproof`` in bytes.
+ *
+ * .. note:: The proof is only serialized if an explicit asset is set as
+ *           well, see `wally_psbt_input_set_asset`.
  */
 WALLY_CORE_API int wally_psbt_input_set_asset_surjectionproof(
     struct wally_psbt_input *input,
@@ -621,7 +639,7 @@ WALLY_CORE_API int wally_psbt_input_set_asset_surjectionproof(
     size_t surjectionproof_len);
 
 /**
- * Clear the explicit asset surjection proof in an input.
+ * Clear the explicit asset surjection proof and asset tag in an input.
  *
  * :param input: The input to update.
  */
@@ -2453,6 +2471,8 @@ WALLY_CORE_API int wally_psbt_from_bytes(
  * :param psbt: the PSBT.
  * :param flags: Flags controlling length determination. Must be 0.
  * :param written: Destination for the length in bytes when serialized.
+ *
+ * .. note:: `wally_psbt_to_bytes` may fail after this call succeeds.
  */
 WALLY_CORE_API int wally_psbt_get_length(
     const struct wally_psbt *psbt,
@@ -2532,6 +2552,9 @@ WALLY_CORE_API int wally_psbt_from_tx(
  *
  * :param psbt: the PSBT to combine into.
  * :param source: the PSBT to copy data from.
+ *
+ * .. note:: A failed call may result in a partially merged PSBT. Perform
+ *|    the combine call on a clone of `psbt` if you require atomicity.
  */
 WALLY_CORE_API int wally_psbt_combine(
     struct wally_psbt *psbt,
@@ -2543,6 +2566,9 @@ WALLY_CORE_API int wally_psbt_combine(
  * :param psbt: the PSBT to combine into.
  * :param flags: Flags controlling combining. Must be 0 or `WALLY_PSBT_COMBINE_SIGS`.
  * :param source: the PSBT to copy data from.
+ *
+ * .. note:: A failed call may result in a partially merged PSBT. Perform
+ *|    the combine call on a clone of `psbt` if you require atomicity.
  */
 WALLY_CORE_API int wally_psbt_combine_ex(
     struct wally_psbt *psbt,

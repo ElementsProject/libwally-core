@@ -108,7 +108,7 @@ static int get_push_size(const unsigned char *bytes, size_t bytes_len,
         *size_out = le32_to_cpu(data_len);
     } else
         return WALLY_EINVAL; /* Not a push */
-    if (bytes_len < opcode_len + *size_out)
+    if (*size_out > bytes_len - opcode_len)
         return WALLY_EINVAL; /* Push is longer than current script bytes */
     if (get_opcode_size)
         *size_out = opcode_len;
@@ -316,6 +316,12 @@ size_t varint_from_bytes(const unsigned char *bytes, uint64_t *v)
     *v = *bytes;
     return sizeof(uint8_t);
 #undef b
+}
+
+bool varint_is_canonical(const unsigned char *bytes)
+{
+    uint64_t v;
+    return varint_from_bytes(bytes, &v) == varint_get_length(v);
 }
 
 size_t varbuff_to_bytes(const unsigned char *bytes, size_t bytes_len,

@@ -19,7 +19,7 @@
 #include "../include/wally_transaction.h"
 #include "../include/wally_transaction_members.h"
 #include "../include/wally_elements.h"
-#include "../internal.h"
+#include "internal.h"
 #include <limits.h>
 
 

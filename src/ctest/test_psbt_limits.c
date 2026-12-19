@@ -40,7 +40,8 @@ static void fail(const char *fmt, ...)
 {
     va_list args;
     va_start(args, fmt);
-    vprintf(fmt, args);
+    vfprintf(stderr, fmt, args);
+    fputc('\n', stderr);
     va_end(args);
     abort();
 }
@@ -55,7 +56,7 @@ static unsigned char *cliff(size_t *size)
     DWORD tmp;
 
     GetSystemInfo(&info);
-    *size = info.dwPageSize;
+    *size = info.dwPageSize * 2; /* Must be > the largest psbt.json vector */
 
     p = (unsigned char *)VirtualAlloc(NULL, (*size) * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     if (!p)
@@ -64,8 +65,8 @@ static unsigned char *cliff(size_t *size)
     if (!VirtualProtect(p + *size, *size, PAGE_READWRITE | PAGE_GUARD, &tmp))
         fail("VirtualProtect failed, err %d", GetLastError());
 #else
-    /* One page is enough for our tests so far */
-    *size = getpagesize();
+    /* Two pages are enough for our tests so far */
+    *size = getpagesize() * 2;
 
     /* MAP_ANON isn't POSIX, but MacOS doesn't let us mmap /dev/zero */
     p = mmap(NULL, *size + getpagesize(),
@@ -85,12 +86,13 @@ static void test_psbt_read(const struct psbt_test *test,
                            unsigned char *p, size_t plen)
 {
     unsigned char buff[8192];
-    size_t written, i;
+    size_t written = 0, i;
 
     /* It can fit, otherwise adjust buff and/or cliff() */
     if (wally_base64_to_bytes(test->base64, 0, buff, sizeof(buff), &written) != WALLY_OK ||
         written > sizeof(buff) || written > plen)
-        abort();
+        fail("psbt %.24s... does not fit (%zu bytes; buff %zu, cliff %zu)",
+             test->base64, written, sizeof(buff), plen);
 
     /* Unpack right next to the cliff */
     for (i = 0; i <= written; i++) {

@@ -14,9 +14,6 @@
 #include "tx_io.h"
 
 /* TODO:
- * - When setting utxo in an input via the psbt (in the SWIG
- *   case), check the txid matches the input (see is_matching_txid() call
- *   in the signing code).
  * - When signing, validate the existing signatures and refuse to sign if
  *   any are incorrect. This prevents others pretending to sign and then
  *   gaining our signature without having provided theirs.
@@ -28,6 +25,10 @@
  *   when we do so.
  */
 
+/* Max allowed item count for each internal map when parsing */
+#define PSBT_MAX_MAP_ITEMS 1000u
+#define PSBT_MAX_FIELD_TYPE 0x02000000u /* Bitcoin Core's MAX_SIZE */
+
 /* All allowed flags for wally_psbt_get_id() */
 #define PSBT_ID_ALL_FLAGS (WALLY_PSBT_ID_AS_V2 | WALLY_PSBT_ID_USE_LOCKTIME)
 
@@ -38,10 +39,6 @@
 
 static const uint8_t PSBT_MAGIC[5] = {'p', 's', 'b', 't', 0xff};
 static const uint8_t PSET_MAGIC[5] = {'p', 's', 'e', 't', 0xff};
-
-/* Note we mask given indices regardless of PSBT/PSET, since enormous
- * indices can never be valid on BTC either */
-#define MASK_INDEX(index) ((index) & WALLY_TX_INDEX_MASK)
 
 /* BIP-371 does not limit the number of tapleaf hashes per key. Limit
  * to 512 hashes until a need is demonstrated for a larger limit */
@@ -71,25 +68,35 @@ static bool utxo_has_explicit_asset(const struct wally_tx_output *utxo)
 {
     return utxo && utxo->asset && utxo->asset_len && utxo->asset[0] == 1u;
 }
+
+/* True unless both are given and differ in script, asset or value.
+ * Only Elements outputs are compared: the callers find the spent output
+ * from the input alone, which only works for v2 (and so all PSETs). */
+static bool pset_utxos_match(const struct wally_tx_output *witness,
+                             const struct wally_tx_output *spent)
+{
+    return !witness || !spent ||
+           !((witness->features | spent->features) & WALLY_TX_IS_ELEMENTS) ||
+           (witness->script_len == spent->script_len &&
+            witness->asset_len == spent->asset_len &&
+            witness->value_len == spent->value_len &&
+            (!spent->script_len || !memcmp(witness->script, spent->script, spent->script_len)) &&
+            (!spent->asset_len || !memcmp(witness->asset, spent->asset, spent->asset_len)) &&
+            (!spent->value_len || !memcmp(witness->value, spent->value, spent->value_len)));
+}
 #endif /* BUILD_ELEMENTS */
 
 static int tx_clone_alloc(const struct wally_tx *src, struct wally_tx **dst) {
     return wally_tx_clone_alloc(src, 0, dst);
 }
 
-static int is_matching_txid(const struct wally_tx *tx,
-                            const unsigned char *txid, size_t txid_len)
+static bool is_matching_txid(const struct wally_tx *tx,
+                             const unsigned char *txhash, size_t txhash_len)
 {
-    unsigned char src_txid[WALLY_TXHASH_LEN];
-    int ret;
-
-    if (!tx || !txid || txid_len != WALLY_TXHASH_LEN)
-        return WALLY_EINVAL;
-
-    ret = wally_tx_get_txid(tx, src_txid, sizeof(src_txid));
-    if (ret == WALLY_OK && memcmp(src_txid, txid, txid_len))
-        ret = WALLY_EINVAL; /* Txid doesn't match */
-    return ret;
+    unsigned char computed[WALLY_TXHASH_LEN];
+    return tx && txhash && txhash_len == WALLY_TXHASH_LEN &&
+           wally_tx_get_txid(tx, computed, sizeof(computed)) == WALLY_OK &&
+           !memcmp(computed, txhash, txhash_len);
 }
 
 static bool psbt_is_valid(const struct wally_psbt *psbt)
@@ -145,7 +152,7 @@ static const struct wally_tx_output *utxo_from_input(
             if (psbt && psbt->tx && psbt->num_inputs == psbt->tx->num_inputs) {
                 /* V0: Get the UTXO output index from the global tx */
                 size_t input_index = input - psbt->inputs;
-                size_t output_index = psbt->tx->inputs[input_index].index;
+                uint32_t output_index = psbt->tx->inputs[input_index].index;
                 if (output_index < input->utxo->num_outputs)
                     return &input->utxo->outputs[output_index];
             }
@@ -331,7 +338,7 @@ static int map_field_set(struct wally_map *map_in, uint32_t type,
 }
 
 /* Methods for a binary buffer field from a PSBT input/output */
-#define MAP_INNER_FIELD(typ, name, FT, mapname) \
+#define MAP_INNER_FIELD(typ, name, FT, mapname, ...) \
     int wally_psbt_ ## typ ## _get_ ## name ## _len(const struct wally_psbt_ ## typ *p, \
                                                     size_t * written) { \
         return map_field_get_len(p ? &p->mapname : NULL, FT, written); \
@@ -341,17 +348,21 @@ static int map_field_set(struct wally_map *map_in, uint32_t type,
         return map_field_get(p ? &p->mapname : NULL, FT, bytes_out, len, written); \
     } \
     int wally_psbt_ ## typ ## _clear_ ## name(struct wally_psbt_ ## typ *p) { \
-        return wally_map_remove_integer(p ? &p->mapname : NULL, FT); \
+        int ret = wally_map_remove_integer(p ? &p->mapname : NULL, FT); \
+        __VA_ARGS__ \
+        return ret; \
     } \
     int wally_psbt_ ## typ ## _set_ ## name(struct wally_psbt_ ## typ *p, \
                                             const unsigned char *value, size_t value_len) { \
+        if (!value && !value_len) \
+            return wally_psbt_ ## typ ## _clear_ ## name(p); \
         return map_field_set(p ? &p->mapname : NULL, FT, value, value_len); \
     }
 
 #ifdef BUILD_ELEMENTS
-#define MAP_INNER_FIELD_PSET(typ, name, FT) MAP_INNER_FIELD(typ, name, FT, pset_fields)
+#define MAP_INNER_FIELD_PSET(typ, name, FT, ...) MAP_INNER_FIELD(typ, name, FT, pset_fields, __VA_ARGS__)
 #else
-#define MAP_INNER_FIELD_PSET(typ, name, FT) \
+#define MAP_INNER_FIELD_PSET(typ, name, FT, ...) \
     int wally_psbt_ ## typ ## _get_ ## name ## _len(const struct wally_psbt_ ## typ *p, \
                                                     size_t * written) { \
         if (written) *written = 0; \
@@ -384,7 +395,35 @@ int wally_psbt_input_is_finalized(const struct wally_psbt_input *input,
     return WALLY_OK;
 }
 
-SET_STRUCT(wally_psbt_input, utxo, wally_tx, tx_clone_alloc, wally_tx_free)
+#ifdef BUILD_ELEMENTS
+static bool pset_check_explicit_proven(const struct wally_psbt_input *in,
+                                       const struct wally_tx_output *utxo,
+                                       uint32_t flags);
+#endif
+
+int wally_psbt_input_set_utxo(struct wally_psbt_input *input, const struct wally_tx *utxo)
+{
+    int ret = WALLY_OK;
+    struct wally_tx *new_utxo = NULL;
+    if (!input)
+        return WALLY_EINVAL;
+    if (utxo && (input->index >= utxo->num_outputs ||
+                 (!mem_is_zero(input->txhash, WALLY_TXHASH_LEN) &&
+                  !is_matching_txid(utxo, input->txhash, sizeof(input->txhash)))))
+        return WALLY_EINVAL; /* Does not match previous txid/output index */
+#ifdef BUILD_ELEMENTS
+    /* As for the witness utxo setter, check the output the input spends.
+     * The output index is known to be valid from the check above. */
+    if (utxo && (!pset_utxos_match(input->witness_utxo, &utxo->outputs[input->index]) ||
+                 !pset_check_explicit_proven(input, &utxo->outputs[input->index], 0)))
+        return WALLY_EINVAL;
+#endif
+    if (utxo && (ret = tx_clone_alloc(utxo, &new_utxo)) != WALLY_OK)
+        return ret;
+    wally_tx_free(input->utxo);
+    input->utxo = new_utxo;
+    return ret;
+}
 
 int wally_psbt_input_set_witness_utxo(struct wally_psbt_input *input, const struct wally_tx_output *utxo)
 {
@@ -395,6 +434,10 @@ int wally_psbt_input_set_witness_utxo(struct wally_psbt_input *input, const stru
 #ifdef BUILD_ELEMENTS
     if (input->has_amount && utxo_has_explicit_value(utxo))
         return WALLY_EINVAL; /* UTXO value is already explicit */
+    if (!pset_utxos_match(utxo, utxo_from_input(NULL, input, true)))
+        return WALLY_EINVAL; /* Does not match the non-witness utxo */
+    if (utxo && !pset_check_explicit_proven(input, utxo, 0))
+        return WALLY_EINVAL; /* Reject invalid proof if present */
 #endif
     if (utxo && (ret = wally_tx_output_clone_alloc(utxo, &new_utxo)) != WALLY_OK)
         return ret;
@@ -410,11 +453,11 @@ int wally_psbt_input_set_witness_utxo_from_tx(struct wally_psbt_input *input,
         return WALLY_EINVAL;
     return wally_psbt_input_set_witness_utxo(input, utxo->outputs + index);
 }
-MAP_INNER_FIELD(input, redeem_script, PSBT_IN_REDEEM_SCRIPT, psbt_fields)
-MAP_INNER_FIELD(input, witness_script, PSBT_IN_WITNESS_SCRIPT, psbt_fields)
-MAP_INNER_FIELD(input, final_scriptsig, PSBT_IN_FINAL_SCRIPTSIG, psbt_fields)
-MAP_INNER_FIELD(input, taproot_signature, PSBT_IN_TAP_KEY_SIG, psbt_fields)
-MAP_INNER_FIELD(input, taproot_internal_key, PSBT_IN_TAP_INTERNAL_KEY, psbt_fields)
+MAP_INNER_FIELD(input, redeem_script, PSBT_IN_REDEEM_SCRIPT, psbt_fields,)
+MAP_INNER_FIELD(input, witness_script, PSBT_IN_WITNESS_SCRIPT, psbt_fields,)
+MAP_INNER_FIELD(input, final_scriptsig, PSBT_IN_FINAL_SCRIPTSIG, psbt_fields,)
+MAP_INNER_FIELD(input, taproot_signature, PSBT_IN_TAP_KEY_SIG, psbt_fields,)
+MAP_INNER_FIELD(input, taproot_internal_key, PSBT_IN_TAP_INTERNAL_KEY, psbt_fields,)
 SET_STRUCT(wally_psbt_input, final_witness, wally_tx_witness_stack,
            wally_tx_witness_stack_clone_alloc, wally_tx_witness_stack_free)
 SET_MAP(wally_psbt_input, keypath,)
@@ -435,13 +478,17 @@ int wally_psbt_input_add_signature(struct wally_psbt_input *input,
 }
 SET_MAP(wally_psbt_input, unknown,)
 int wally_psbt_input_set_previous_txid(struct wally_psbt_input *input,
-                                       const unsigned char *txhash, size_t len)
+                                       const unsigned char *txhash, size_t txhash_len)
 {
-    if (!input || BYTES_INVALID_N(txhash, len, WALLY_TXHASH_LEN))
+    if (!input || BYTES_INVALID_N(txhash, txhash_len, WALLY_TXHASH_LEN))
         return WALLY_EINVAL;
-    if (txhash)
-        memcpy(input->txhash, txhash, WALLY_TXHASH_LEN);
-    else
+    if (txhash && !mem_is_zero(txhash, txhash_len)) {
+        if (!memcmp(input->txhash, txhash, txhash_len))
+            return WALLY_OK; /* No-op */
+        if (input->utxo && !is_matching_txid(input->utxo, txhash, txhash_len))
+            return WALLY_EINVAL; /* Does not match existing utxo */
+        memcpy(input->txhash, txhash, txhash_len);
+    } else
         wally_clear(input->txhash, WALLY_TXHASH_LEN);
     return WALLY_OK;
 }
@@ -473,10 +520,17 @@ int wally_psbt_input_set_sighash(struct wally_psbt_input *input, uint32_t sighas
 
 int wally_psbt_input_set_output_index(struct wally_psbt_input *input, uint32_t index)
 {
-    if (!input)
-        return WALLY_EINVAL;
-    /* The PSBT index ignores any elements issuance/pegin flags */
-    input->index = MASK_INDEX(index);
+    if (!input || (index & ~WALLY_TX_INDEX_MASK) ||
+        (input->utxo && index >= input->utxo->num_outputs))
+        return WALLY_EINVAL; /* Invalid or can't possibly be valid */
+#ifdef BUILD_ELEMENTS
+    /* As for the utxo setters, check the output the input would now spend */
+    if (input->utxo && index != input->index &&
+        (!pset_utxos_match(input->witness_utxo, &input->utxo->outputs[index]) ||
+         !pset_check_explicit_proven(input, &input->utxo->outputs[index], 0)))
+        return WALLY_EINVAL; /* Witness utxo mismatch or invalid proof */
+#endif
+    input->index = index;
     return WALLY_OK;
 }
 
@@ -589,7 +643,7 @@ static int taproot_tree_value_verify(const unsigned char *val, size_t val_len)
         val += 2;
         val_len -= 2;
         vlen = varint_length_from_bytes(val); /* safe: val_len >= 1 here */
-        if (val_len < vlen)
+        if (val_len < vlen || !varint_is_canonical(val))
             return WALLY_EINVAL;
         varint_from_bytes(val, &script_len);
         val += vlen;
@@ -826,11 +880,8 @@ int wally_psbt_input_generate_explicit_proofs(
     }
 
     if (ret != WALLY_OK) {
-        input->amount = 0;
-        input->has_amount = 0;
-        wally_psbt_input_clear_amount_rangeproof(input);
-        wally_psbt_input_clear_asset(input);
-        wally_psbt_input_clear_asset_surjectionproof(input);
+        wally_psbt_input_clear_amount_rangeproof(input); /* Clears amount */
+        wally_psbt_input_clear_asset_surjectionproof(input); /* Clears asset */
     }
     wally_clear(proof, sizeof(proof));
     return ret;
@@ -846,6 +897,8 @@ int wally_psbt_input_clear_amount(struct wally_psbt_input *input)
         return WALLY_EINVAL;
     input->amount = 0;
     input->has_amount = 0;
+    /* Remove any associated explicit value proof */
+    wally_map_remove_integer(&input->pset_fields, PSET_IN_VALUE_PROOF);
     return WALLY_OK;
 #endif /* BUILD_ELEMENTS */
 }
@@ -892,21 +945,24 @@ SET_STRUCT_PSET(wally_psbt_input, pegin_tx, wally_tx, tx_clone_alloc, wally_tx_f
 SET_STRUCT_PSET(wally_psbt_input, pegin_witness, wally_tx_witness_stack,
                 wally_tx_witness_stack_clone_alloc, wally_tx_witness_stack_free)
 
-MAP_INNER_FIELD_PSET(input, issuance_amount_commitment, PSET_IN_ISSUANCE_VALUE_COMMITMENT)
-MAP_INNER_FIELD_PSET(input, issuance_amount_rangeproof, PSET_IN_ISSUANCE_VALUE_RANGEPROOF)
-MAP_INNER_FIELD_PSET(input, issuance_blinding_nonce, PSET_IN_ISSUANCE_BLINDING_NONCE)
-MAP_INNER_FIELD_PSET(input, issuance_asset_entropy, PSET_IN_ISSUANCE_ASSET_ENTROPY)
-MAP_INNER_FIELD_PSET(input, issuance_amount_blinding_rangeproof, PSET_IN_ISSUANCE_BLIND_VALUE_PROOF)
-MAP_INNER_FIELD_PSET(input, pegin_claim_script, PSET_IN_PEG_IN_CLAIM_SCRIPT)
-MAP_INNER_FIELD_PSET(input, pegin_genesis_blockhash, PSET_IN_PEG_IN_GENESIS_HASH)
-MAP_INNER_FIELD_PSET(input, pegin_txout_proof, PSET_IN_PEG_IN_TXOUT_PROOF)
-MAP_INNER_FIELD_PSET(input, inflation_keys_commitment, PSET_IN_ISSUANCE_INFLATION_KEYS_COMMITMENT)
-MAP_INNER_FIELD_PSET(input, inflation_keys_rangeproof, PSET_IN_ISSUANCE_INFLATION_KEYS_RANGEPROOF)
-MAP_INNER_FIELD_PSET(input, inflation_keys_blinding_rangeproof, PSET_IN_ISSUANCE_BLIND_INFLATION_KEYS_PROOF)
-MAP_INNER_FIELD_PSET(input, amount_rangeproof, PSET_IN_VALUE_PROOF)
-MAP_INNER_FIELD_PSET(input, asset, PSET_IN_EXPLICIT_ASSET)
-MAP_INNER_FIELD_PSET(input, asset_surjectionproof, PSET_IN_ASSET_PROOF)
-MAP_INNER_FIELD_PSET(input, utxo_rangeproof, PSET_IN_UTXO_RANGEPROOF)
+MAP_INNER_FIELD_PSET(input, issuance_amount_commitment, PSET_IN_ISSUANCE_VALUE_COMMITMENT,)
+MAP_INNER_FIELD_PSET(input, issuance_amount_rangeproof, PSET_IN_ISSUANCE_VALUE_RANGEPROOF,)
+MAP_INNER_FIELD_PSET(input, issuance_blinding_nonce, PSET_IN_ISSUANCE_BLINDING_NONCE,)
+MAP_INNER_FIELD_PSET(input, issuance_asset_entropy, PSET_IN_ISSUANCE_ASSET_ENTROPY,)
+MAP_INNER_FIELD_PSET(input, issuance_amount_blinding_rangeproof, PSET_IN_ISSUANCE_BLIND_VALUE_PROOF,)
+MAP_INNER_FIELD_PSET(input, pegin_claim_script, PSET_IN_PEG_IN_CLAIM_SCRIPT,)
+MAP_INNER_FIELD_PSET(input, pegin_genesis_blockhash, PSET_IN_PEG_IN_GENESIS_HASH,)
+MAP_INNER_FIELD_PSET(input, pegin_txout_proof, PSET_IN_PEG_IN_TXOUT_PROOF,)
+MAP_INNER_FIELD_PSET(input, inflation_keys_commitment, PSET_IN_ISSUANCE_INFLATION_KEYS_COMMITMENT,)
+MAP_INNER_FIELD_PSET(input, inflation_keys_rangeproof, PSET_IN_ISSUANCE_INFLATION_KEYS_RANGEPROOF,)
+MAP_INNER_FIELD_PSET(input, inflation_keys_blinding_rangeproof, PSET_IN_ISSUANCE_BLIND_INFLATION_KEYS_PROOF,)
+MAP_INNER_FIELD_PSET(input, amount_rangeproof, PSET_IN_VALUE_PROOF,
+                     if (p) { p->amount = 0; p->has_amount = 0; })
+MAP_INNER_FIELD_PSET(input, asset, PSET_IN_EXPLICIT_ASSET,
+                     if (p && ret == WALLY_OK) ret = wally_map_remove_integer(&p->pset_fields, PSET_IN_ASSET_PROOF);)
+MAP_INNER_FIELD_PSET(input, asset_surjectionproof, PSET_IN_ASSET_PROOF,
+                     if (p && ret == WALLY_OK) ret = wally_map_remove_integer(&p->pset_fields, PSET_IN_EXPLICIT_ASSET);)
+MAP_INNER_FIELD_PSET(input, utxo_rangeproof, PSET_IN_UTXO_RANGEPROOF,)
 #endif /* WALLY_ABI_NO_ELEMENTS */
 
 static void psbt_input_init(struct wally_psbt_input *input)
@@ -962,9 +1018,9 @@ static void psbt_inputs_free(struct wally_psbt_input *inputs, size_t num_inputs)
     }
 }
 
-MAP_INNER_FIELD(output, redeem_script, PSBT_OUT_REDEEM_SCRIPT, psbt_fields)
-MAP_INNER_FIELD(output, witness_script, PSBT_OUT_WITNESS_SCRIPT, psbt_fields)
-MAP_INNER_FIELD(output, taproot_internal_key, PSBT_OUT_TAP_INTERNAL_KEY, psbt_fields)
+MAP_INNER_FIELD(output, redeem_script, PSBT_OUT_REDEEM_SCRIPT, psbt_fields,)
+MAP_INNER_FIELD(output, witness_script, PSBT_OUT_WITNESS_SCRIPT, psbt_fields,)
+MAP_INNER_FIELD(output, taproot_internal_key, PSBT_OUT_TAP_INTERNAL_KEY, psbt_fields,)
 SET_MAP(wally_psbt_output, keypath,)
 ADD_KEYPATH(wally_psbt_output)
 ADD_TAP_KEYPATH(wally_psbt_output)
@@ -1023,15 +1079,15 @@ int wally_psbt_output_clear_blinder_index(struct wally_psbt_output *output)
 #endif /* BUILD_ELEMENTS */
 }
 
-MAP_INNER_FIELD_PSET(output, value_commitment, PSET_OUT_VALUE_COMMITMENT)
-MAP_INNER_FIELD_PSET(output, asset, PSET_OUT_ASSET)
-MAP_INNER_FIELD_PSET(output, asset_commitment, PSET_OUT_ASSET_COMMITMENT)
-MAP_INNER_FIELD_PSET(output, value_rangeproof, PSET_OUT_VALUE_RANGEPROOF)
-MAP_INNER_FIELD_PSET(output, asset_surjectionproof, PSET_OUT_ASSET_SURJECTION_PROOF)
-MAP_INNER_FIELD_PSET(output, blinding_public_key, PSET_OUT_BLINDING_PUBKEY)
-MAP_INNER_FIELD_PSET(output, ecdh_public_key, PSET_OUT_ECDH_PUBKEY)
-MAP_INNER_FIELD_PSET(output, value_blinding_rangeproof, PSET_OUT_BLIND_VALUE_PROOF)
-MAP_INNER_FIELD_PSET(output, asset_blinding_surjectionproof, PSET_OUT_BLIND_ASSET_PROOF)
+MAP_INNER_FIELD_PSET(output, value_commitment, PSET_OUT_VALUE_COMMITMENT,)
+MAP_INNER_FIELD_PSET(output, asset, PSET_OUT_ASSET,)
+MAP_INNER_FIELD_PSET(output, asset_commitment, PSET_OUT_ASSET_COMMITMENT,)
+MAP_INNER_FIELD_PSET(output, value_rangeproof, PSET_OUT_VALUE_RANGEPROOF,)
+MAP_INNER_FIELD_PSET(output, asset_surjectionproof, PSET_OUT_ASSET_SURJECTION_PROOF,)
+MAP_INNER_FIELD_PSET(output, blinding_public_key, PSET_OUT_BLINDING_PUBKEY,)
+MAP_INNER_FIELD_PSET(output, ecdh_public_key, PSET_OUT_ECDH_PUBKEY,)
+MAP_INNER_FIELD_PSET(output, value_blinding_rangeproof, PSET_OUT_BLIND_VALUE_PROOF,)
+MAP_INNER_FIELD_PSET(output, asset_blinding_surjectionproof, PSET_OUT_BLIND_ASSET_PROOF,)
 
 #ifdef BUILD_ELEMENTS
 static int psbt_output_get_blinding_state(const struct wally_psbt_output *output, uint64_t *written)
@@ -1206,6 +1262,52 @@ static bool pset_check_proof(const struct wally_psbt_input *in,
                                                     commitment.value, commitment.value_len);
     }
     return ret == WALLY_OK;
+}
+
+static bool pset_check_explicit_proven(const struct wally_psbt_input *in,
+                                       const struct wally_tx_output *utxo,
+                                       uint32_t flags)
+{
+    /* Commitment key isn't used for PSET_IN_EXPLICIT_VALUE/ASSET */
+    const uint64_t unused_key = 0xffffffff;
+    return pset_check_proof(in, utxo, NULL, PSET_FT(PSET_IN_EXPLICIT_VALUE),
+                            unused_key, PSET_IN_VALUE_PROOF, flags) &&
+           pset_check_proof(in, utxo, NULL, PSET_FT(PSET_IN_EXPLICIT_ASSET),
+                            unused_key, PSET_IN_ASSET_PROOF, flags);
+}
+
+/* Check explicit asset/value and their proofs are consistent */
+static bool pset_check_explicit_fields(const struct wally_psbt_input *in,
+                                       const struct wally_tx_output *utxo,
+                                       uint32_t flags)
+{
+    const struct wally_map *fields = &in->pset_fields;
+    const bool has_value = in->has_amount != 0;
+    const bool has_asset = wally_map_get_integer(fields, PSET_IN_EXPLICIT_ASSET) != NULL;
+    /* PSET is v2, so the spent output is found without the psbt */
+    const struct wally_tx_output *spent = utxo_from_input(NULL, in, true);
+
+    if (!pset_utxos_match(in->witness_utxo, spent))
+        return false; /* witness/non-witness utxo mismatch */
+
+    if (has_value != (wally_map_get_integer(fields, PSET_IN_VALUE_PROOF) != NULL) ||
+        has_asset != (wally_map_get_integer(fields, PSET_IN_ASSET_PROOF) != NULL))
+        return false; /* Each explicit field must be given with its proof */
+
+    return pset_check_explicit_proven(in, utxo, flags);
+}
+
+/* True if explicit fields, commitments and proofs satisfy parsing rules */
+static bool pset_output_proofs_are_valid(const struct wally_psbt_output *out)
+{
+    return pset_check_proof(NULL, NULL, out, PSBT_FT(PSBT_OUT_AMOUNT),
+                            PSET_OUT_VALUE_COMMITMENT,
+                            PSET_OUT_BLIND_VALUE_PROOF,
+                            WALLY_PSBT_PARSE_FLAG_STRICT) &&
+           pset_check_proof(NULL, NULL, out, PSET_FT(PSET_OUT_ASSET),
+                            PSET_OUT_ASSET_COMMITMENT,
+                            PSET_OUT_BLIND_ASSET_PROOF,
+                            WALLY_PSBT_PARSE_FLAG_STRICT);
 }
 #endif /* BUILD_ELEMENTS */
 #endif /* WALLY_ABI_NO_ELEMENTS */
@@ -1544,19 +1646,57 @@ int wally_psbt_find_input_spending_utxo(const struct wally_psbt *psbt,
     for (i = 0; i < psbt->num_inputs; ++i) {
         if (psbt->version == PSBT_0) {
             const struct wally_tx_input *input = &psbt->tx->inputs[i];
-            if (input->index == utxo_index && !memcmp(input->txhash, txhash, txhash_len)) {
+            if (input->index == utxo_index &&
+                !memcmp(input->txhash, txhash, txhash_len)) {
                 *written = i + 1;
                 return WALLY_OK;
             }
         } else {
             const struct wally_psbt_input *input = &psbt->inputs[i];
-            if (input->index == utxo_index && !memcmp(input->txhash, txhash, txhash_len)) {
+            if (input->index == utxo_index &&
+                !memcmp(input->txhash, txhash, txhash_len)) {
                 *written = i + 1;
                 return WALLY_OK;
             }
         }
     }
     return WALLY_OK; /* Not found, return 0 */
+}
+
+/* Ensure a utxo is consistent with an inputs prevout details */
+static bool psbt_validate_utxo(const struct wally_psbt *psbt,
+                               const struct wally_psbt_input *input,
+                               const struct wally_tx *utxo)
+{
+    size_t index;
+
+    if (!psbt || !input)
+        return false;
+
+    if (!utxo)
+        return true; /* Can always un-set the current utxo */
+
+    index = input - psbt->inputs; /* Must be inside psbt->inputs */
+
+    /* Check the prevout index exists in the utxo */
+    if (psbt->version == PSBT_0) {
+        uint32_t output_index;
+        if (!psbt->tx || psbt->tx->num_inputs <= index)
+            return false; /* Shouldn't happen! */
+        output_index = psbt->tx->inputs[index].index;
+        if (output_index >= utxo->num_outputs)
+            return false;
+    } else if (input->index >= utxo->num_outputs)
+        return false;
+
+    if (psbt->version == PSBT_0) {
+        /* v0: Check against global tx input */
+        return is_matching_txid(utxo, psbt->tx->inputs[index].txhash,
+                                sizeof(psbt->tx->inputs[index].txhash));
+    }
+
+    /* v2: Check against psbt input prevout txid */
+    return is_matching_txid(utxo, input->txhash, sizeof(input->txhash));
 }
 
 #ifndef WALLY_ABI_NO_ELEMENTS
@@ -1819,7 +1959,7 @@ static int psbt_input_from_tx_input(struct wally_psbt *psbt,
         return WALLY_OK; /* Nothing to do */
 
     memcpy(dst->txhash, txin->txhash, WALLY_TXHASH_LEN);
-    dst->index = MASK_INDEX(txin->index);
+    dst->index = is_pset ? txin->index & WALLY_TX_INDEX_MASK : txin->index;
     dst->sequence = txin->sequence;
 
     if (psbt->version == PSBT_2) {
@@ -2136,7 +2276,7 @@ static uint64_t pull_le64_subfield(const unsigned char **cursor, size_t *max)
     return ret;
 }
 
-static uint64_t pull_varint_subfield(const unsigned char **cursor, size_t *max)
+static size_t pull_count_subfield(const unsigned char **cursor, size_t *max)
 {
     const unsigned char *val;
     size_t val_len;
@@ -2144,6 +2284,10 @@ static uint64_t pull_varint_subfield(const unsigned char **cursor, size_t *max)
     pull_subfield_start(cursor, max, pull_varint(cursor, max), &val, &val_len);
     ret = pull_varint(&val, &val_len);
     subfield_nomore_end(cursor, max, val, val_len);
+    if (ret > SIZE_MAX) {
+        pull_failed(cursor, max); /* Count is too large for this platform */
+        return 0;
+    }
     return ret;
 }
 
@@ -2157,15 +2301,25 @@ static int pull_output_varbuf(const unsigned char **cursor, size_t *max,
     return val_len ? set_fn(output, val, val_len) : WALLY_OK;
 }
 
+static int map_add_capped(struct wally_map *map_in, size_t max_items,
+                          const unsigned char *key, size_t key_len,
+                          const unsigned char *val, size_t val_len)
+{
+    if (map_in->num_items >= max_items)
+        return WALLY_EINVAL; /* Unsupported number of map items */
+    return map_add(map_in, key, key_len, val, val_len, false, false);
+}
+
 static int pull_map_item(const unsigned char **cursor, size_t *max,
                          const unsigned char *key, size_t key_len,
-                         struct wally_map *map_in)
+                         size_t max_items, struct wally_map *map_in)
 {
     const unsigned char *val;
     size_t val_len;
 
     pull_varlength_buff(cursor, max, &val, &val_len);
-    return map_add(map_in, key, key_len, val_len ? val : NULL, val_len, false, false);
+    return map_add_capped(map_in, max_items, key, key_len,
+                          val_len ? val : NULL, val_len);
 }
 
 static int pull_preimage(const unsigned char **cursor, size_t *max,
@@ -2176,6 +2330,8 @@ static int pull_preimage(const unsigned char **cursor, size_t *max,
     size_t val_len;
 
     pull_varlength_buff(cursor, max, &val, &val_len);
+    if (map_in->num_items >= PSBT_MAX_MAP_ITEMS)
+        return WALLY_EINVAL; /* Unsupported number of map items */
     return map_add_preimage_and_hash(map_in, key, key_len, val, val_len, type, false);
 }
 
@@ -2245,7 +2401,8 @@ static int pull_tx_output(const unsigned char **cursor, size_t *max,
 
         /* Note unlike non-Elements, script can be empty for fee outputs */
         pull_varint_buff(&val, &val_len, &script, &script_len);
-        ret = wally_tx_elements_output_init_alloc(script, script_len, asset, asset_len,
+        ret = wally_tx_elements_output_init_alloc(script_len ? script : NULL, script_len,
+                                                  asset, asset_len,
                                                   value, value_len, nonce, nonce_len,
                                                   NULL, 0, NULL, 0, txout_out);
         subfield_nomore_end(cursor, max, val, val_len);
@@ -2261,13 +2418,28 @@ static int pull_tx_output(const unsigned char **cursor, size_t *max,
     return ret;
 }
 
+/* BIP-174 proprietary keys are <0xfc> <id> <subtype> <keydata>,
+ * where id is a compact size prefixed string and subtype a compact size.
+ */
+static bool is_valid_proprietary_key(const unsigned char *key, size_t key_len)
+{
+    if (!key || !key_len || *key != WALLY_PSBT_PROPRIETARY_TYPE)
+        return true; /* Not a proprietary key */
+    ++key;
+    --key_len;
+    pull_skip(&key, &key_len, pull_varlength(&key, &key_len)); /* identifier */
+    if (pull_varint(&key, &key_len) > PSBT_MAX_FIELD_TYPE) /* subtype */
+        return false; /* As Bitcoin Core's ReadCompactSize */
+    return key != NULL;
+}
+
 /* Rewind cursor to prekey, and append unknown key/value to unknowns */
 static int pull_unknown_key_value(const unsigned char **cursor, size_t *max,
                                   const unsigned char *pre_key,
                                   struct wally_map *unknowns)
 {
-    const unsigned char *key, *val;
-    size_t key_len, val_len;
+    const unsigned char *key;
+    size_t key_len;
 
     /* If we've already failed, it's invalid */
     if (!*cursor)
@@ -2278,9 +2450,10 @@ static int pull_unknown_key_value(const unsigned char **cursor, size_t *max,
     *cursor = pre_key;
 
     pull_varlength_buff(cursor, max, &key, &key_len);
-    pull_varlength_buff(cursor, max, &val, &val_len);
-    return map_add(unknowns, key, key_len, val_len ? val : NULL, val_len,
-                   false, false);
+    if (!is_valid_proprietary_key(key, key_len))
+        return WALLY_EINVAL;
+    return pull_map_item(cursor, max, key, key_len,
+                         PSBT_MAX_MAP_ITEMS, unknowns);
 }
 
 static uint64_t pull_field_type(const unsigned char **cursor, size_t *max,
@@ -2291,6 +2464,8 @@ static uint64_t pull_field_type(const unsigned char **cursor, size_t *max,
     *is_pset_ft = false;
     pull_subfield_start(cursor, max, *key_len, key, key_len);
     field_type = pull_varint(key, key_len);
+    if (field_type > PSBT_MAX_FIELD_TYPE)
+        pull_failed(cursor, max); /* As Bitcoin Core's ReadCompactSize */
     if (is_pset && field_type == WALLY_PSBT_PROPRIETARY_TYPE) {
 #ifdef BUILD_ELEMENTS
         const size_t pset_key_len = pull_varlength(key, key_len);
@@ -2320,7 +2495,8 @@ static int pull_taproot_leaf_signature(const unsigned char **cursor, size_t *max
     pull_varlength_buff(cursor, max, &val, &val_len);
     if (!val || (val_len != 64u && val_len != 65))
         return WALLY_EINVAL; /* Invalid signature length */
-    return map_add(leaf_sigs, xonly_hash, 64u, val, val_len, false, false);
+    return map_add_capped(leaf_sigs, PSBT_MAX_MAP_ITEMS,
+                          xonly_hash, 64u, val, val_len);
 }
 
 static int pull_taproot_leaf_script(const unsigned char **cursor, size_t *max,
@@ -2339,7 +2515,8 @@ static int pull_taproot_leaf_script(const unsigned char **cursor, size_t *max,
     if (!val || !val_len)
         return WALLY_EINVAL;
 
-    return map_add(leaf_scripts, ctrl, ctrl_len, val, val_len, false, false);
+    return map_add_capped(leaf_scripts, PSBT_MAX_MAP_ITEMS,
+                          ctrl, ctrl_len, val, val_len);
 }
 
 static int pull_taproot_derivation(const unsigned char **cursor, size_t *max,
@@ -2365,10 +2542,11 @@ static int pull_taproot_derivation(const unsigned char **cursor, size_t *max,
     if (val_len < sizeof(uint32_t) || val_len % sizeof(uint32_t))
         return WALLY_EINVAL; /* Invalid fingerprint + path */
 
-    ret = map_add(leaf_hashes, xonly, xonly_len,
-                  hashes_len ? hashes : NULL, hashes_len, false, false);
+    ret = map_add_capped(leaf_hashes, PSBT_MAX_MAP_ITEMS, xonly, xonly_len,
+                         hashes_len ? hashes : NULL, hashes_len);
     if (ret == WALLY_OK) {
-        ret = map_add(leaf_paths, xonly, xonly_len, val, val_len, false, false);
+        ret = map_add_capped(leaf_paths, PSBT_MAX_MAP_ITEMS,
+                             xonly, xonly_len, val, val_len);
         if (ret == WALLY_OK) {
             pull_skip(&val, &val_len, val_len);
             subfield_nomore_end(cursor, max, val, val_len);
@@ -2392,7 +2570,7 @@ static int pull_psbt(const unsigned char **cursor, size_t *max,
     return ret;
 }
 
-static int pull_psbt_input(const struct wally_psbt *psbt,
+static int pull_psbt_input(struct wally_psbt *psbt,
                            const unsigned char **cursor, size_t *max,
                            uint32_t tx_flags, uint32_t flags,
                            struct wally_psbt_input *result)
@@ -2400,6 +2578,7 @@ static int pull_psbt_input(const struct wally_psbt *psbt,
     size_t key_len, val_len;
     const unsigned char *pre_key = *cursor, *val_p;
     const bool is_pset = (tx_flags & WALLY_TX_FLAG_USE_ELEMENTS) != 0;
+    struct wally_tx *non_witness_utxo = NULL;
     uint64_t mandatory = psbt->version == PSBT_0 ? PSBT_IN_MANDATORY_V0 : PSBT_IN_MANDATORY_V2;
     uint64_t disallowed = psbt->version == PSBT_0 ? PSBT_IN_DISALLOWED_V0 : PSBT_IN_DISALLOWED_V2;
     uint64_t keyset = 0;
@@ -2449,19 +2628,23 @@ static int pull_psbt_input(const struct wally_psbt *psbt,
 
             switch (field_type) {
             case PSBT_IN_NON_WITNESS_UTXO:
-                ret = pull_tx(cursor, max, tx_flags, &result->utxo);
+                ret = pull_tx(cursor, max, tx_flags, &non_witness_utxo);
+                if (ret == WALLY_OK && !non_witness_utxo->num_inputs)
+                    ret = WALLY_EINVAL; /* Not a complete (serializable) tx */
                 break;
             case PSBT_IN_WITNESS_UTXO:
                 ret = pull_tx_output(cursor, max, is_pset, &result->witness_utxo);
                 break;
             case PSBT_IN_PARTIAL_SIG:
-                ret = pull_map_item(cursor, max, key, key_len, &result->signatures);
+                ret = pull_map_item(cursor, max, key, key_len,
+                                    PSBT_MAX_MAP_ITEMS, &result->signatures);
                 break;
             case PSBT_IN_SIGHASH_TYPE:
                 result->sighash = pull_le32_subfield(cursor, max);
                 break;
             case PSBT_IN_BIP32_DERIVATION:
-                ret = pull_map_item(cursor, max, key, key_len, &result->keypaths);
+                ret = pull_map_item(cursor, max, key, key_len,
+                                    PSBT_MAX_MAP_ITEMS, &result->keypaths);
                 break;
             case PSBT_IN_FINAL_SCRIPTWITNESS:
                 ret = pull_witness(cursor, max, &result->final_witness, true);
@@ -2485,14 +2668,15 @@ static int pull_psbt_input(const struct wally_psbt *psbt,
                 break;
             case PSBT_IN_PREVIOUS_TXID:
                 pull_varlength_buff(cursor, max, &val_p, &val_len);
-                ret = wally_psbt_input_set_previous_txid(result, val_p, val_len);
+                if (val_len != WALLY_TXHASH_LEN || mem_is_zero(val_p, val_len))
+                    ret = WALLY_EINVAL;
+                else
+                    memcpy(result->txhash, val_p, val_len);
                 break;
             case PSBT_IN_OUTPUT_INDEX:
                 result->index = pull_le32_subfield(cursor, max);
-                if (is_pset && (result->index & ~WALLY_TX_INDEX_MASK) &&
-                    (flags & WALLY_PSBT_PARSE_FLAG_STRICT))
-                    ret = WALLY_EINVAL;
-                result->index = MASK_INDEX(result->index);
+                if (result->index & ~WALLY_TX_INDEX_MASK)
+                    ret = WALLY_EINVAL; /* Can't possibly be valid */
                 break;
             case PSBT_IN_SEQUENCE:
                 result->sequence = pull_le32_subfield(cursor, max);
@@ -2581,13 +2765,26 @@ unknown:
         ret = wally_psbt_input_set_sighash(result, result->sighash);
     }
 
+    if (ret == WALLY_OK && non_witness_utxo) {
+        /* Previous txid can be missing under PSBT_PARSE_FLAG_LOOSE */
+        bool is_txid_missing = psbt->version == PSBT_2 &&
+                               mem_is_zero(result->txhash, sizeof(result->txhash));
+        if (is_txid_missing && result->index >= non_witness_utxo->num_outputs)
+            ret = WALLY_EINVAL;
+        else if (!is_txid_missing && !psbt_validate_utxo(psbt, result, non_witness_utxo))
+            ret = WALLY_EINVAL;
+        else {
+            result->utxo = non_witness_utxo;
+            non_witness_utxo = NULL; /* Now owned by the input */
+        }
+    }
+
 #ifdef BUILD_ELEMENTS
     if (ret == WALLY_OK && is_pset) {
-        const uint32_t strict_flags = flags | WALLY_PSBT_PARSE_FLAG_STRICT;
-        /* Commitment key isn't used for PSET_IN_EXPLICIT_VALUE/ASSET */
-        const uint64_t unused_key = 0xffffffff;
         /* This works here only for v2+, which is fine since PSET is v2+ */
         const struct wally_tx_output *utxo = utxo_from_input(psbt, result, false);
+        /* Proofs must validate even in non-strict mode */
+        const uint32_t strict_flags = flags | WALLY_PSBT_PARSE_FLAG_STRICT;
 
         if (!pset_check_proof(result, utxo, NULL, PSET_FT(PSET_IN_ISSUANCE_VALUE),
                               PSET_IN_ISSUANCE_VALUE_COMMITMENT,
@@ -2595,13 +2792,12 @@ unknown:
             !pset_check_proof(result, utxo, NULL, PSET_FT(PSET_IN_ISSUANCE_INFLATION_KEYS_AMOUNT),
                               PSET_IN_ISSUANCE_INFLATION_KEYS_COMMITMENT,
                               PSET_IN_ISSUANCE_BLIND_INFLATION_KEYS_PROOF, flags) ||
-            !pset_check_proof(result, utxo, NULL, PSET_FT(PSET_IN_EXPLICIT_VALUE),
-                              unused_key, PSET_IN_VALUE_PROOF, strict_flags) ||
-            !pset_check_proof(result, utxo, NULL, PSET_FT(PSET_IN_EXPLICIT_ASSET),
-                              unused_key, PSET_IN_ASSET_PROOF, strict_flags))
+            !pset_check_explicit_fields(result, utxo, strict_flags))
             ret = WALLY_EINVAL;
     }
 #endif /* BUILD_ELEMENTS */
+    if (non_witness_utxo)
+        wally_tx_free(non_witness_utxo);
     return ret;
 }
 
@@ -2659,7 +2855,8 @@ static int pull_psbt_output(const struct wally_psbt *psbt,
 
             switch (field_type) {
             case PSBT_OUT_BIP32_DERIVATION:
-                ret = pull_map_item(cursor, max, key, key_len, &result->keypaths);
+                ret = pull_map_item(cursor, max, key, key_len,
+                                    PSBT_MAX_MAP_ITEMS, &result->keypaths);
                 break;
             case PSBT_OUT_AMOUNT: {
                 const uint64_t amount = pull_le64_subfield(cursor, max);
@@ -2736,13 +2933,8 @@ unknown:
     }
 #ifdef BUILD_ELEMENTS
     if (ret == WALLY_OK && is_pset) {
-        if (!pset_check_proof(NULL, NULL, result, PSBT_FT(PSBT_OUT_AMOUNT),
-                              PSET_OUT_VALUE_COMMITMENT,
-                              PSET_OUT_BLIND_VALUE_PROOF, flags) ||
-            !pset_check_proof(NULL, NULL, result, PSET_FT(PSET_OUT_ASSET),
-                              PSET_OUT_ASSET_COMMITMENT,
-                              PSET_OUT_BLIND_ASSET_PROOF, flags))
-            ret = WALLY_EINVAL;
+        if (!pset_output_proofs_are_valid(result))
+            ret = WALLY_EINVAL; /* Proofs must validate even in non-strict mode */
     }
 #endif /* BUILD_ELEMENTS */
     return ret;
@@ -2828,7 +3020,8 @@ int wally_psbt_from_bytes(const unsigned char *bytes, size_t len,
                     wally_tx_free(tx);
                 break;
             case PSBT_GLOBAL_XPUB:
-                ret = pull_map_item(cursor, max, key, key_len, &(*output)->global_xpubs);
+                ret = pull_map_item(cursor, max, key, key_len,
+                                    PSBT_MAX_MAP_ITEMS, &(*output)->global_xpubs);
                 break;
             case PSBT_GLOBAL_VERSION:
                 (*output)->version = pull_le32_subfield(cursor, max);
@@ -2836,10 +3029,10 @@ int wally_psbt_from_bytes(const unsigned char *bytes, size_t len,
                     ret = WALLY_EINVAL; /* Unsupported version number */
                 break;
             case PSBT_GLOBAL_INPUT_COUNT:
-                input_count = pull_varint_subfield(cursor, max);
+                input_count = pull_count_subfield(cursor, max);
                 break;
             case PSBT_GLOBAL_OUTPUT_COUNT:
-                output_count = pull_varint_subfield(cursor, max);
+                output_count = pull_count_subfield(cursor, max);
                 break;
             case PSBT_GLOBAL_TX_VERSION:
                 (*output)->tx_version = pull_le32_subfield(cursor, max);
@@ -2850,8 +3043,6 @@ int wally_psbt_from_bytes(const unsigned char *bytes, size_t len,
                 break;
             case PSBT_GLOBAL_TX_MODIFIABLE:
                 (*output)->tx_modifiable_flags = pull_u8_subfield(cursor, max);
-                if ((*output)->tx_modifiable_flags & ~PSBT_TXMOD_ALL_FLAGS)
-                    ret = WALLY_EINVAL; /* Invalid flags */
                 break;
 #ifdef BUILD_ELEMENTS
             case PSET_FT(PSET_GLOBAL_SCALAR): {
@@ -2860,7 +3051,8 @@ int wally_psbt_from_bytes(const unsigned char *bytes, size_t len,
 
                 /* Work around an elements bug with scalars */
                 pull_varlength_buff(cursor, max, &workaround, &workaround_len);
-                ret = map_add(&(*output)->global_scalars, key, key_len, NULL, 0, false, false);
+                ret = map_add_capped(&(*output)->global_scalars, PSBT_MAX_MAP_ITEMS,
+                                     key, key_len, NULL, 0);
                 break;
             }
             case PSET_FT(PSET_GLOBAL_TX_MODIFIABLE):
@@ -3200,6 +3392,20 @@ static int push_varbuff_from_map(unsigned char **cursor, size_t *max,
     return ret;
 }
 
+#ifdef BUILD_ELEMENTS
+/* True if the associated paired explicit field is present */
+static bool pset_has_explicit_pair(const struct wally_psbt_input *input, uint32_t ft)
+{
+    if (ft == PSET_IN_VALUE_PROOF)
+        return input->has_amount != 0;
+    else {
+        uint32_t key = ft == PSET_IN_EXPLICIT_ASSET ? PSET_IN_ASSET_PROOF
+                                                    : PSET_IN_EXPLICIT_ASSET;
+        return wally_map_get_integer(&input->pset_fields, key) != NULL;
+    }
+}
+#endif /* BUILD_ELEMENTS */
+
 static int push_psbt_input(const struct wally_psbt *psbt,
                            unsigned char **cursor, size_t *max,
                            uint32_t tx_flags, uint32_t flags,
@@ -3211,6 +3417,11 @@ static int push_psbt_input(const struct wally_psbt *psbt,
 
     /* Non witness utxo */
     if (input->utxo) {
+        if (*cursor) {
+            /* Serializing: check prevout */
+            if (!psbt_validate_utxo(psbt, input, input->utxo))
+                return WALLY_EINVAL; /* Inconsistent prevout */
+        }
         push_psbt_key(cursor, max, PSBT_IN_NON_WITNESS_UTXO, NULL, 0);
         /* Note we don't serialize witness data for input UTXOs */
         ret = push_length_and_tx(cursor, max, input->utxo, 0);
@@ -3286,6 +3497,7 @@ static int push_psbt_input(const struct wally_psbt *psbt,
     if (psbt->version == PSBT_2) {
         if (mem_is_zero(input->txhash, WALLY_TXHASH_LEN))
             return WALLY_EINVAL; /* No previous txid provided */
+
         push_psbt_varbuff(cursor, max, PSBT_IN_PREVIOUS_TXID, false,
                           input->txhash, sizeof(input->txhash));
 
@@ -3334,12 +3546,31 @@ static int push_psbt_input(const struct wally_psbt *psbt,
 #ifdef BUILD_ELEMENTS
     if (is_pset && psbt->version == PSBT_2) {
         uint32_t ft;
+        if (!pset_utxos_match(input->witness_utxo, utxo_from_input(NULL, input, true)))
+            return WALLY_EINVAL; /* witness/non-witness utxo mismatch: would not parse */
+        if (*cursor) {
+            /* Serializing: check proofs */
+            if (!pset_check_explicit_proven(input, utxo_from_input(psbt, input, false), 0))
+                return WALLY_EINVAL; /* Proofs don't verify */
+        }
         for (ft = PSET_IN_ISSUANCE_VALUE; ft <= PSET_IN_MAX; ++ft) {
             switch (ft) {
+                /* Note for explicit fields, we only write the field
+                 * when we have its proof and vice-versa. */
             case PSET_IN_EXPLICIT_VALUE:
-                /* Note we only output an explicit value if we have its proof */
-                if (input->has_amount && wally_map_get_integer(&input->pset_fields, PSET_IN_VALUE_PROOF))
+                if (input->has_amount &&
+                    wally_map_get_integer(&input->pset_fields, PSET_IN_VALUE_PROOF))
                     push_psbt_le64(cursor, max, ft, true, input->amount);
+                break;
+            case PSET_IN_VALUE_PROOF:
+            case PSET_IN_EXPLICIT_ASSET:
+            case PSET_IN_ASSET_PROOF:
+                if (pset_has_explicit_pair(input, ft)) {
+                    ret = push_varbuff_from_map(cursor, max, ft, ft, true,
+                                                &input->pset_fields);
+                    if (ret != WALLY_OK)
+                        return ret;
+                }
                 break;
             case PSET_IN_ISSUANCE_VALUE:
                 if (input->issuance_amount)
@@ -3440,6 +3671,11 @@ static int push_psbt_output(const struct wally_psbt *psbt,
 #ifdef BUILD_ELEMENTS
     if (is_pset && psbt->version == PSBT_2) {
         uint32_t ft;
+        if (*cursor) {
+            /* Serializing: check proofs */
+            if (!pset_output_proofs_are_valid(output))
+                return WALLY_EINVAL; /* Would serialize fields that do not parse */
+        }
         for (ft = PSET_OUT_VALUE_COMMITMENT; ft <= PSET_OUT_MAX; ++ft) {
             switch (ft) {
             case PSET_OUT_BLINDER_INDEX:
@@ -3697,6 +3933,53 @@ static int combine_map_if_empty(struct wally_map *dst, const struct wally_map *s
     return WALLY_OK;
 }
 
+/* Add leaf hashes for a taproot key, keeping any the key already has */
+static int combine_leaf_hashes(struct wally_map *dst,
+                               const unsigned char *key, size_t key_len,
+                               const unsigned char *hashes, size_t hashes_len)
+{
+    const struct wally_map_item *item = wally_map_get(dst, key, key_len);
+    unsigned char *combined;
+    size_t combined_len, i, j;
+    int ret;
+
+    if (!item)
+        return wally_map_merkle_path_add(dst, key, key_len, hashes, hashes_len);
+    if (!hashes_len)
+        return WALLY_OK; /* Nothing to add */
+
+    if (!(combined = wally_malloc(item->value_len + hashes_len)))
+        return WALLY_ENOMEM;
+    combined_len = item->value_len;
+    if (combined_len)
+        memcpy(combined, item->value, combined_len);
+    for (i = 0; i < hashes_len; i += SHA256_LEN) {
+        for (j = 0; j < combined_len; j += SHA256_LEN)
+            if (!memcmp(combined + j, hashes + i, SHA256_LEN))
+                break;
+        if (j == combined_len) {
+            memcpy(combined + combined_len, hashes + i, SHA256_LEN);
+            combined_len += SHA256_LEN;
+        }
+    }
+    ret = wally_map_replace(dst, key, key_len, combined, combined_len);
+    wally_free(combined);
+    return ret;
+}
+
+static int combine_taproot_keypaths(struct wally_map *dst_paths, struct wally_map *dst_hashes,
+                                    const struct wally_map *src_paths,
+                                    const struct wally_map *src_hashes)
+{
+    int ret = wally_map_combine(dst_paths, src_paths);
+    for (size_t i = 0; ret == WALLY_OK && i < src_hashes->num_items; ++i) {
+        const struct wally_map_item *item = src_hashes->items + i;
+        ret = combine_leaf_hashes(dst_hashes, item->key, item->key_len,
+                                  item->value, item->value_len);
+    }
+    return ret;
+}
+
 #ifdef BUILD_ELEMENTS
 static int combine_map_item(struct wally_map *dst, const struct wally_map *src, uint32_t ft)
 {
@@ -3740,10 +4023,19 @@ static int merge_value_commitment(struct wally_map *dst_fields, uint64_t *dst_am
 }
 #endif /* BUILD_ELEMENTS */
 
-static int combine_input(struct wally_psbt_input *dst,
+static int combine_input(struct wally_psbt *psbt, size_t index,
+                         struct wally_psbt_input *dst,
                          const struct wally_psbt_input *src,
                          bool is_pset, bool for_clone)
 {
+#ifdef BUILD_ELEMENTS
+    const bool value_absent = !dst->has_amount;
+    const bool vproof_absent = !wally_map_get_integer(&dst->pset_fields, PSET_IN_VALUE_PROOF);
+    const bool asset_absent = !wally_map_get_integer(&dst->pset_fields, PSET_IN_EXPLICIT_ASSET);
+    const bool aproof_absent = !wally_map_get_integer(&dst->pset_fields, PSET_IN_ASSET_PROOF);
+#endif
+    const bool utxo_combined = !dst->utxo && src->utxo;
+    const bool witness_utxo_combined = !dst->witness_utxo && src->witness_utxo;
     int ret;
 
     if (for_clone && mem_is_zero(dst->txhash, WALLY_TXHASH_LEN)) {
@@ -3756,11 +4048,23 @@ static int combine_input(struct wally_psbt_input *dst,
     if (dst->sequence == WALLY_TX_SEQUENCE_FINAL)
         dst->sequence = src->sequence;
 
-    if ((ret = combine_txs(&dst->utxo, src->utxo)) != WALLY_OK)
-        return ret;
+    if (utxo_combined) {
+        /* Clone as-is: setting would fill in the previous txid if missing */
+        ret = for_clone ? tx_clone_alloc(src->utxo, &dst->utxo) :
+              wally_psbt_set_input_utxo(psbt, index, src->utxo);
+        if (ret != WALLY_OK)
+            return ret;
+    }
 
-    if (!dst->witness_utxo && src->witness_utxo) {
-        ret = wally_tx_output_clone_alloc(src->witness_utxo, &dst->witness_utxo);
+#ifdef BUILD_ELEMENTS
+    if (is_pset && !dst->has_amount && src->has_amount) {
+        if ((ret = wally_psbt_input_set_amount(dst, src->amount)) != WALLY_OK)
+            return ret;
+    }
+#endif
+
+    if (witness_utxo_combined) {
+        ret = wally_psbt_set_input_witness_utxo(psbt, index, src->witness_utxo);
         if (ret != WALLY_OK)
             return ret;
     }
@@ -3776,6 +4080,9 @@ static int combine_input(struct wally_psbt_input *dst,
         return ret;
     if (!dst->sighash && src->sighash)
         dst->sighash = src->sighash;
+    if (!for_clone &&
+        (ret = wally_psbt_input_set_sighash(dst, dst->sighash)) != WALLY_OK)
+        return ret; /* Merged sigs don't match the merged sighash */
     if (!dst->required_locktime && src->required_locktime)
         dst->required_locktime = src->required_locktime;
     if (!dst->required_lockheight && src->required_lockheight)
@@ -3784,24 +4091,15 @@ static int combine_input(struct wally_psbt_input *dst,
         return ret;
     if ((ret = wally_map_combine(&dst->psbt_fields, &src->psbt_fields)) != WALLY_OK)
         return ret;
-    if ((ret = combine_map_if_empty(&dst->taproot_leaf_signatures, &src->taproot_leaf_signatures)) != WALLY_OK)
+    if ((ret = wally_map_combine(&dst->taproot_leaf_signatures, &src->taproot_leaf_signatures)) != WALLY_OK)
         return ret;
-    if ((ret = combine_map_if_empty(&dst->taproot_leaf_scripts, &src->taproot_leaf_scripts)) != WALLY_OK)
+    if ((ret = wally_map_combine(&dst->taproot_leaf_scripts, &src->taproot_leaf_scripts)) != WALLY_OK)
         return ret;
-    if (!dst->taproot_leaf_hashes.num_items && !dst->taproot_leaf_paths.num_items &&
-        src->taproot_leaf_hashes.num_items && src->taproot_leaf_paths.num_items) {
-        ret = wally_map_combine(&dst->taproot_leaf_hashes, &src->taproot_leaf_hashes);
-        if (ret == WALLY_OK)
-            ret = wally_map_combine(&dst->taproot_leaf_paths, &src->taproot_leaf_paths);
-    }
+    ret = combine_taproot_keypaths(&dst->taproot_leaf_paths, &dst->taproot_leaf_hashes,
+                                   &src->taproot_leaf_paths, &src->taproot_leaf_hashes);
     if (ret == WALLY_OK && is_pset) {
 #ifdef BUILD_ELEMENTS
         uint32_t ft;
-        if (ret == WALLY_OK && !dst->has_amount && src->has_amount) {
-            dst->amount = src->amount;
-            dst->has_amount = 1u;
-        }
-
         if (ret == WALLY_OK)
             ret = merge_value_commitment(&dst->pset_fields, &dst->issuance_amount,
                                          &src->pset_fields, src->issuance_amount,
@@ -3824,6 +4122,19 @@ static int combine_input(struct wally_psbt_input *dst,
             if (PSET_IN_MERGEABLE & PSET_FT(ft))
                 ret = combine_map_item(&dst->pset_fields, &src->pset_fields, ft);
         }
+
+        /* Explicit values/proofs in the merged result must validate.
+         * Note the merge is not undone on failure: invalid fields are
+         * caught again when the psbt is serialized. */
+        if (ret == WALLY_OK && !for_clone &&
+            ((value_absent && dst->has_amount) ||
+             (vproof_absent && wally_map_get_integer(&dst->pset_fields, PSET_IN_VALUE_PROOF)) ||
+             (asset_absent && wally_map_get_integer(&dst->pset_fields, PSET_IN_EXPLICIT_ASSET)) ||
+             (aproof_absent && wally_map_get_integer(&dst->pset_fields, PSET_IN_ASSET_PROOF)) ||
+             utxo_combined || witness_utxo_combined) &&
+            !pset_check_explicit_fields(dst, utxo_from_input(psbt, dst, false),
+                                        WALLY_PSBT_PARSE_FLAG_STRICT))
+            ret = WALLY_EINVAL;
 #endif /* BUILD_ELEMENTS */
     }
     return ret;
@@ -3836,6 +4147,12 @@ static int combine_output(struct wally_psbt_output *dst,
     int ret = WALLY_OK;
 #ifdef BUILD_ELEMENTS
     size_t dst_asset, src_asset = 0;
+    const bool had_all_blinding_fields = dst->has_amount &&
+        !!wally_map_get_integer(&dst->pset_fields, PSET_OUT_BLIND_VALUE_PROOF) &&
+        !!wally_map_get_integer(&dst->pset_fields, PSET_OUT_VALUE_COMMITMENT) &&
+        !!wally_map_get_integer(&dst->pset_fields, PSET_OUT_ASSET) &&
+        !!wally_map_get_integer(&dst->pset_fields, PSET_OUT_BLIND_ASSET_PROOF) &&
+        !!wally_map_get_integer(&dst->pset_fields, PSET_OUT_ASSET_COMMITMENT);
 
     ret = wally_map_find_integer(&dst->pset_fields, PSET_OUT_ASSET, &dst_asset);
     if (ret == WALLY_OK)
@@ -3867,13 +4184,11 @@ static int combine_output(struct wally_psbt_output *dst,
             ret = WALLY_EINVAL; /* Mismatched amount or script */
         else if (is_pset) {
 #ifdef BUILD_ELEMENTS
-            const struct wally_map_item *src_p = src->pset_fields.items + src_asset - 1;
-            const struct wally_map_item *dst_p = dst->pset_fields.items + dst_asset - 1;
-            if (!dst_asset || !src_asset ||
-                dst_p->value_len != WALLY_TX_ASSET_TAG_LEN ||
-                src_p->value_len != WALLY_TX_ASSET_TAG_LEN ||
-                memcmp(dst_p->value, src_p->value, WALLY_TX_ASSET_TAG_LEN)) {
-                ret = WALLY_EINVAL; /* Mismatched asset */
+            const uint32_t ft = !dst_asset && !src_asset ? PSET_OUT_ASSET_COMMITMENT
+                                                         : PSET_OUT_ASSET;
+            if (!map_find_equal_integer(&dst->pset_fields, &src->pset_fields, ft)) {
+                /* Mismatched asset( or commitment if binded and asset was removed) */
+                ret = WALLY_EINVAL;
             }
 #endif
         }
@@ -3887,14 +4202,9 @@ static int combine_output(struct wally_psbt_output *dst,
         ret = wally_map_combine(&dst->psbt_fields, &src->psbt_fields);
     if (ret == WALLY_OK)
         ret = combine_map_if_empty(&dst->taproot_tree, &src->taproot_tree);
-
-    if (ret == WALLY_OK &&
-        !dst->taproot_leaf_hashes.num_items && !dst->taproot_leaf_paths.num_items &&
-        src->taproot_leaf_hashes.num_items && src->taproot_leaf_paths.num_items) {
-        ret = wally_map_combine(&dst->taproot_leaf_hashes, &src->taproot_leaf_hashes);
-        if (ret == WALLY_OK)
-            ret = wally_map_combine(&dst->taproot_leaf_paths, &src->taproot_leaf_paths);
-    }
+    if (ret == WALLY_OK)
+        ret = combine_taproot_keypaths(&dst->taproot_leaf_paths, &dst->taproot_leaf_hashes,
+                                       &src->taproot_leaf_paths, &src->taproot_leaf_hashes);
 
 #ifdef BUILD_ELEMENTS
     if (ret == WALLY_OK && is_pset) {
@@ -3964,6 +4274,14 @@ static int combine_output(struct wally_psbt_output *dst,
                     ret = WALLY_EINVAL; /* Blinding index does not match */
             }
         }
+
+        if (ret == WALLY_OK &&
+            (!had_all_blinding_fields ||
+             (PSET_BLINDING_STATE_FULL(src_state) &&
+              !PSET_BLINDING_STATE_FULL(dst_state)))) {
+            /* We have merged or replaced blinding fields: re-validate */
+            ret = pset_output_proofs_are_valid(dst) ? WALLY_OK : WALLY_EINVAL;
+        }
     }
 #endif /* BUILD_ELEMENTS */
 
@@ -3997,8 +4315,13 @@ static int psbt_combine(struct wally_psbt *psbt, const struct wally_psbt *src,
         psbt->tx_modifiable_flags = (both & perms) | (either & ~perms);
     }
 
-    for (i = 0; ret == WALLY_OK && i < psbt->num_inputs; ++i)
-        ret = combine_input(&psbt->inputs[i], &src->inputs[i], is_pset, for_clone);
+    for (i = 0; ret == WALLY_OK && i < psbt->num_inputs; ++i) {
+        struct wally_psbt_input *dst = psbt_get_input(psbt, i);
+        if (!dst)
+           ret = WALLY_EINVAL;
+        else
+            ret = combine_input(psbt, i, dst, &src->inputs[i], is_pset, for_clone);
+    }
 
     for (i = 0; ret == WALLY_OK && i < psbt->num_outputs; ++i)
         ret = combine_output(&psbt->outputs[i], &src->outputs[i], is_pset, for_clone);
@@ -4057,9 +4380,12 @@ static int psbt_combine_sigs(struct wally_psbt *psbt, const struct wally_psbt *s
         struct wally_psbt_input *dst_p = psbt->inputs + i;
         const struct wally_psbt_input *src_p = src->inputs + i;
         const struct wally_map_item *key_sig = NULL;
-        const bool have_leaf_sigs = dst_p->taproot_leaf_signatures.num_items != 0;
 
         ret = wally_map_combine(&dst_p->signatures, &src_p->signatures);
+        if (ret == WALLY_OK) {
+            /* Ensure the signatures match the sighash */
+            ret = wally_psbt_input_set_sighash(dst_p, dst_p->sighash);
+        }
         if (ret == WALLY_OK) {
             key_sig = wally_map_get_integer(&src_p->psbt_fields, PSBT_IN_TAP_KEY_SIG);
             if (key_sig)
@@ -4067,8 +4393,8 @@ static int psbt_combine_sigs(struct wally_psbt *psbt, const struct wally_psbt *s
                                             key_sig->value, key_sig->value_len);
         }
         if (ret == WALLY_OK)
-            ret = combine_map_if_empty(&dst_p->taproot_leaf_signatures,
-                                       &src_p->taproot_leaf_signatures);
+            ret = wally_map_combine(&dst_p->taproot_leaf_signatures,
+                                    &src_p->taproot_leaf_signatures);
         if (ret == WALLY_OK) {
             /* Update the modifiable flags for the signatures added */
             const struct wally_map *m = &src_p->signatures;
@@ -4079,7 +4405,7 @@ static int psbt_combine_sigs(struct wally_psbt *psbt, const struct wally_psbt *s
                 psbt_signature_added(psbt, taproot_sig_sighash(key_sig->value,
                                                                key_sig->value_len));
             m = &src_p->taproot_leaf_signatures;
-            for (size_t j = 0; !have_leaf_sigs && j < m->num_items; ++j)
+            for (size_t j = 0; j < m->num_items; ++j)
                 psbt_signature_added(psbt, taproot_sig_sighash(m->items[j].value,
                                                                m->items[j].value_len));
         }
@@ -4157,8 +4483,8 @@ static int psbt_build_input(const struct wally_psbt_input *src,
         if (src->issuance_amount || src->inflation_keys || issuance_amount_commitment || inflation_keys_commitment)
             src_index |= WALLY_TX_ISSUANCE_FLAG;
 
-        if (src->pegin_amount || src->pegin_witness)
-            src_index |= WALLY_TX_PEGIN_FLAG;
+        if (src->pegin_witness)
+            src_index |= WALLY_TX_PEGIN_FLAG; /* Derived from pegin witness alone */
 
         /* FIXME: Pegin parameters need to be set for pegins to work */
         /* NOTE: This is an area of PSET that needs improvement */
@@ -4293,6 +4619,10 @@ static int psbt_v0_to_v2(struct wally_psbt *psbt)
 {
     size_t i;
 
+    for (i = 0; i < psbt->tx->num_inputs; ++i)
+        if (psbt->tx->inputs[i].index & ~WALLY_TX_INDEX_MASK)
+            return WALLY_EINVAL; /* Can't possibly be valid fo v2 */
+
     /* Upgrade to v2 */
     psbt->version = PSBT_2;
     /* v2 requires a tx version of at least 2 */
@@ -4313,7 +4643,7 @@ static int psbt_v0_to_v2(struct wally_psbt *psbt)
         struct wally_psbt_input *pi = &psbt->inputs[i];
         const struct wally_tx_input *txin = &psbt->tx->inputs[i];
         memcpy(pi->txhash, txin->txhash, sizeof(pi->txhash));
-        pi->index = txin->index; /* No mask, since PSET is v2 only */
+        pi->index = txin->index;
         pi->sequence = txin->sequence;
     }
 
@@ -4349,6 +4679,7 @@ static int psbt_v2_to_v0(struct wally_psbt *psbt)
         pi->sequence = 0;
         pi->required_locktime = 0;
         pi->required_lockheight = 0;
+        wally_clear(pi->txhash, sizeof(pi->txhash));
     }
 
     for (i = 0; i < psbt->num_outputs; ++i) {
@@ -4473,6 +4804,8 @@ int wally_psbt_clone_alloc(const struct wally_psbt *psbt, uint32_t flags,
                               psbt->inputs_allocation_len,
                               psbt->outputs_allocation_len,
                               output);
+    if (ret == WALLY_OK && psbt->tx)
+        ret = tx_clone_alloc(psbt->tx, &(*output)->tx);
     if (ret == WALLY_OK) {
         (*output)->tx_version = psbt->tx_version;
         psbt_claim_allocated_inputs(*output, psbt->num_inputs, psbt->num_outputs);
@@ -4481,13 +4814,10 @@ int wally_psbt_clone_alloc(const struct wally_psbt *psbt, uint32_t flags,
         (*output)->pset_modifiable_flags = 0;
 #endif
         ret = psbt_combine(*output, psbt, !!is_pset, true);
-
-        if (ret == WALLY_OK && psbt->tx)
-            ret = tx_clone_alloc(psbt->tx, &(*output)->tx);
-        if (ret != WALLY_OK) {
-            wally_psbt_free(*output);
-            *output = NULL;
-        }
+    }
+    if (ret != WALLY_OK) {
+        wally_psbt_free(*output);
+        *output = NULL;
     }
     return ret;
 }
@@ -4621,7 +4951,7 @@ int wally_psbt_get_input_signing_script(const struct wally_psbt *psbt,
     if (!bytes_out || !len || !written)
         return WALLY_EINVAL;
     ret = get_signing_script(psbt, index, &p, written);
-    if (ret == WALLY_OK && *written <= len)
+    if (ret == WALLY_OK && *written && *written <= len)
         memcpy(bytes_out, p, *written);
     return ret;
 }
@@ -4644,13 +4974,8 @@ static int get_scriptcode(const struct wally_psbt *psbt, size_t index,
         return WALLY_EINVAL;
 
     if (inp->utxo) {
-        unsigned char txid[WALLY_TXHASH_LEN];
-
-        ret = wally_psbt_get_input_previous_txid(psbt, index, txid, sizeof(txid));
-        if (ret == WALLY_OK)
-           ret = is_matching_txid(inp->utxo, txid, sizeof(txid));
-        if (ret != WALLY_OK)
-            return ret; /* Prevout doesn't match input */
+        if (!psbt_validate_utxo(psbt, inp, inp->utxo))
+            return WALLY_EINVAL; /* Prevout doesn't match input */
 
         if (inp->witness_utxo) {
             /* Have witness + non-witness utxos: verify they are consistent */
@@ -4765,7 +5090,7 @@ int wally_psbt_get_input_scriptcode(const struct wally_psbt *psbt, size_t index,
         return WALLY_EINVAL;
     ret = get_scriptcode(psbt, index, p2pkh, sizeof(p2pkh),
                          script, script_len, &p, written);
-    if (ret == WALLY_OK && *written <= len)
+    if (ret == WALLY_OK && *written && *written <= len)
         memcpy(bytes_out, p, *written);
     return ret;
 }
@@ -5346,7 +5671,7 @@ int wally_psbt_finalize_input(struct wally_psbt *psbt, size_t index, uint32_t fl
 
     if (input->final_witness ||
         wally_map_get_integer(&input->psbt_fields, PSBT_IN_FINAL_SCRIPTSIG))
-        goto done; /* Already finalized */
+        return WALLY_OK; /* Already finalized: dont clear finalization data */
 
     /* Note that if we supply the non-witness utxo tx field (tx) for
      * witness inputs also, we'll need a different way to signal
@@ -5409,7 +5734,6 @@ int wally_psbt_finalize_input(struct wally_psbt *psbt, size_t index, uint32_t fl
         return WALLY_OK; /* Unhandled script type  */
     }
 
-done:
     if (!(flags & WALLY_PSBT_FINALIZE_NO_CLEAR)) {
         /* Clear non-final things */
         wally_map_remove_integer(&input->psbt_fields, PSBT_IN_REDEEM_SCRIPT);
@@ -6092,11 +6416,11 @@ int wally_psbt_get_input_previous_txid(const struct wally_psbt *psbt, size_t ind
                                        unsigned char *bytes_out, size_t len)
 {
     struct wally_psbt_input *p = psbt_get_input(psbt, index);
-    const unsigned char *txid;
+    const unsigned char *txhash;
     if (!p || !bytes_out || len != WALLY_TXHASH_LEN)
         return WALLY_EINVAL;
-    txid = psbt->version == PSBT_0 ? psbt->tx->inputs[index].txhash : p->txhash;
-    memcpy(bytes_out, txid, WALLY_TXHASH_LEN);
+    txhash = psbt->version == PSBT_0 ? psbt->tx->inputs[index].txhash : p->txhash;
+    memcpy(bytes_out, txhash, len);
     return WALLY_OK;
 }
 
@@ -6108,7 +6432,11 @@ int wally_psbt_get_input_output_index(const struct wally_psbt *psbt, size_t inde
         *written = 0;
     if (!p || !written)
         return WALLY_EINVAL;
-    *written = psbt->version == PSBT_0 ? psbt->tx->inputs[index].index : p->index;
+    /* Note the asymmetry here: you can get from a v0 but not set */
+    if (psbt->version == PSBT_0)
+        *written = psbt->tx->inputs[index].index;
+    else
+        *written = p->index;
     return WALLY_OK;
 }
 
@@ -6166,7 +6494,41 @@ int wally_psbt_has_input_required_lockheight(const struct wally_psbt *psbt,
     return WALLY_OK;
 }
 
-PSBT_SET_S(input, utxo, wally_tx)
+int wally_psbt_set_input_utxo(struct wally_psbt *psbt, size_t index,
+                              const struct wally_tx *utxo)
+{
+    struct wally_psbt_input *p = psbt_get_input(psbt, index);
+    unsigned char txhash[WALLY_TXHASH_LEN];
+    struct wally_tx *new_utxo = NULL;
+    bool fill_txid;
+    int ret;
+
+    if (!p)
+        return WALLY_EINVAL;
+    /* v2 with no previous txid: take it from the utxo once nothing can fail */
+    fill_txid = utxo && psbt->version != PSBT_0 &&
+                mem_is_zero(p->txhash, sizeof(p->txhash));
+    if (fill_txid) {
+        if (p->index >= utxo->num_outputs ||
+            wally_tx_get_txid(utxo, txhash, sizeof(txhash)) != WALLY_OK)
+            return WALLY_EINVAL;
+    } else if (!psbt_validate_utxo(psbt, p, utxo))
+        return WALLY_EINVAL;
+#ifdef BUILD_ELEMENTS
+    if (utxo && p->index < utxo->num_outputs &&
+        (!pset_utxos_match(p->witness_utxo, &utxo->outputs[p->index]) ||
+         !pset_check_explicit_proven(p, &utxo->outputs[p->index], 0)))
+        return WALLY_EINVAL; /* Witness utxo mismatch or invalid proof */
+#endif
+    if (utxo && (ret = tx_clone_alloc(utxo, &new_utxo)) != WALLY_OK)
+        return ret;
+    if (fill_txid)
+        memcpy(p->txhash, txhash, sizeof(p->txhash));
+    wally_tx_free(p->utxo);
+    p->utxo = new_utxo;
+    return WALLY_OK;
+}
+
 PSBT_SET_S(input, witness_utxo, wally_tx_output)
 int wally_psbt_set_input_witness_utxo_from_tx(struct wally_psbt *psbt, size_t index,
                                               const struct wally_tx *utxo, uint32_t utxo_index)
