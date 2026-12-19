@@ -11,9 +11,18 @@ def _msg(s):
     print(s + '\n', file=sys.stderr)
 
 ABS_PATH = os.path.dirname(os.path.abspath(__file__)) + '/'
+# The directory to build the C sources in. Override with WALLY_WHEEL_BUILD_DIR.
+BUILD_DIR = os.path.abspath(os.environ.get('WALLY_WHEEL_BUILD_DIR',
+                                           ABS_PATH + 'build-wheel')) + '/'
+# True when the source dir has been configured.
+IN_TREE_BUILD = (os.path.exists(ABS_PATH + 'config.status') and
+                 os.path.exists(ABS_PATH + 'src/Makefile'))
 CONFIGURE_ENV = copy.deepcopy(os.environ)
 DISTUTILS_ENV = sysconfig.get_config_vars()
 IS_WINDOWS = platform.system() == "Windows"
+# Generated sources: use the source dir versions if configured or under windows,
+# otherwise use the versions generated into BUILD_DIR.
+GEN_DIR = ABS_PATH if IS_WINDOWS or IN_TREE_BUILD else BUILD_DIR
 ARCH_FLAGS = os.environ.get('ARCHFLAGS', '').split()
 USE_LIB = os.environ.get('WALLY_ABI_PY_WHEEL_USE_LIB', 'no')
 
@@ -23,11 +32,11 @@ if USE_LIB not in ('no', 'static', 'shared'):
 if USE_LIB != 'no' and IS_WINDOWS:
     _msg('Error: WALLY_ABI_PY_WHEEL_USE_LIB is unsupported on Windows.')
     sys.exit(1)
-if USE_LIB != 'shared' and (os.path.exists('src/.libs/libwallycore.so') or
-                            os.path.exists('src/.libs/libwallycore.dylib')):
+if USE_LIB != 'shared' and (os.path.exists(BUILD_DIR + 'src/.libs/libwallycore.so') or
+                            os.path.exists(BUILD_DIR + 'src/.libs/libwallycore.dylib')):
     _msg('Warning: libwallycore shared library has been found, but Python module will not\n'
          'use it. Set WALLY_ABI_PY_WHEEL_USE_LIB=shared to link with the shared library.')
-elif USE_LIB != 'static' and os.path.exists('src/.libs/libwallycore.a'):
+elif USE_LIB != 'static' and os.path.exists(BUILD_DIR + 'src/.libs/libwallycore.a'):
     _msg('Warning: libwallycore static library has been found, but Python module will not\n'
          'use it. Set WALLY_ABI_PY_WHEEL_USE_LIB=static to link with the static library.')
 
@@ -55,7 +64,7 @@ if PKG_SECP256K1:
 def _call(args, cwd=ABS_PATH):
     subprocess.check_call(args, cwd=cwd, env=CONFIGURE_ENV)
 
-if (USE_LIB == 'no' or not PKG_SECP256K1) and not os.path.exists('src/secp256k1/Makefile.am'):
+if (USE_LIB == 'no' or not PKG_SECP256K1) and not os.path.exists(ABS_PATH + 'src/secp256k1/Makefile.am'):
     # Sync libsecp256k1-zkp (only if needed)
     _call(['git', 'submodule', 'init'])
     _call(['git', 'submodule', 'sync', '--recursive'])
@@ -99,17 +108,47 @@ if os.environ.get('GITHUB_ACTION') and os.environ.get('RUNNER_OS') == 'macOS':
             CONFIGURE_ENV['CFLAGS'] = DISTUTILS_ENV['PY_CFLAGS']
             CONFIGURE_ENV['LDFLAGS'] = DISTUTILS_ENV['PY_LDFLAGS']
 
-if not IS_WINDOWS and (USE_LIB == 'no' or not os.path.exists('src/Makefile')):
-    # Run the autotools/make build up front to generate our sources,
-    # then build using the standard Python ext module machinery.
+if not IS_WINDOWS and (USE_LIB == 'no' or not os.path.exists(GEN_DIR + 'src/Makefile')):
+    # Run the autotools/make build up front to generate our sources, then
+    # build using the standard Python ext module machinery. This runs in
+    # BUILD_DIR so it leaves the source tree untouched and can run in parallel
+    # with other builds; an already configured in-tree build is used as-is
+    # instead, since autotools disallows a separate build dir in that case.
     # (Windows requires source generation to be done separately).
-    _call(['./tools/cleanup.sh'])
-    _call(['./tools/autogen.sh'])
-    _call(['./configure'] + CONFIGURE_ARGS)
-    if USE_LIB == 'no':
-        _call(['make', 'swig_python/swig_python_wrap.c'], ABS_PATH + 'src/')
+    if IN_TREE_BUILD:
+        # Generate our sources with the existing in-tree configuration. This
+        # leaves the user's build configuration and compiled objects alone.
+        if USE_LIB == 'no':
+            try:
+                _call(['make', 'swig_python/swig_python_wrap.c'], ABS_PATH + 'src/')
+            except subprocess.CalledProcessError:
+                _msg('Error: The source directory is configured in-tree without'
+                     '\n--enable-swig-python; run "make distclean" there and reconfigure'
+                     '\nwith it, or build the wheel from a clean checkout.')
+                sys.exit(1)
     else:
-        _call(['make'])
+        if os.path.exists(ABS_PATH + 'config.status'):
+            # configure refuses a separate build directory in this case.
+            _msg('Error: The source directory is configured in-tree; run "make distclean"\n'
+                 'or "./tools/cleanup.sh" there (or use a clean checkout) before\n'
+                 'building the wheel.')
+            sys.exit(1)
+        os.makedirs(BUILD_DIR, exist_ok=True)
+        if not os.path.exists(ABS_PATH + 'configure'):
+            # autogen writes into the source tree, which disturbs a build
+            # running from it in parallel. Only a tree without a configure
+            # (a fresh checkout) needs it to be generated here.
+            _call(['./tools/autogen.sh'])
+        _call([ABS_PATH + 'configure'] + CONFIGURE_ARGS, BUILD_DIR)
+        # -W: regenerate the swig sources into BUILD_DIR even if a stale
+        # generated copy of them exists in the source tree (make would
+        # consider the target up to date via VPATH and not create it here).
+        # -B does this too, but it also remakes configure/Makefile.in in the
+        # source tree and so disturbs any build running from it.
+        _call(['make', '-W', ABS_PATH + 'src/swig_python/swig.i',
+               'swig_python/swig_python_wrap.c'], BUILD_DIR + 'src/')
+        if USE_LIB != 'no':
+            _call(['make'], BUILD_DIR)
 
 define_macros = [
     ('SWIG_PYTHON_BUILD', None),
@@ -118,21 +157,23 @@ define_macros = [
 ]
 
 include_dirs = [
-    './',
-    './src',
+    ABS_PATH,
+    ABS_PATH + 'src',
 ]
+if GEN_DIR != ABS_PATH:
+    include_dirs.append(GEN_DIR + 'src')  # Needed for config.h
 library_dirs = []
 libraries = []
-sources = ['src/swig_python/swig_python_wrap.c']
+sources = [GEN_DIR + 'src/swig_python/swig_python_wrap.c']
 
 if USE_LIB == 'no':
     # Compile the amalgamated sources to build the wheel (default)
     include_dirs += [
-        './src/ccan',
-        './src/secp256k1/include',
+        ABS_PATH + 'src/ccan',
+        ABS_PATH + 'src/secp256k1/include',
     ]
     sources += [
-        'src/amalgamation/combined.c'
+        ABS_PATH + 'src/amalgamation/combined.c'
     ]
 else:
     # Compile the swig python wrapper file and link it with wally/secp
@@ -143,19 +184,19 @@ else:
         include_dirs += secp256k1['include_dirs']
     else:
         # Link with the in-tree secp256k1-zkp
-        include_dirs += ['./src/secp256k1/include']
-    library_dirs += ['src/.libs']
+        include_dirs += [ABS_PATH + 'src/secp256k1/include']
+    library_dirs += [GEN_DIR + 'src/.libs']
     libraries += ['wallycore']
     if USE_LIB == 'static':
         if PKG_SECP256K1:
             library_dirs += secp256k1['library_dirs']
             libraries += secp256k1['libraries']
         else:
-            library_dirs += ['src/secp256k1/.libs']
+            library_dirs += [GEN_DIR + 'src/secp256k1/.libs']
             libraries += ['secp256k1']
 
 if IS_WINDOWS:
-    include_dirs = ['./src/amalgamation/windows_config'] + include_dirs
+    include_dirs = [ABS_PATH + 'src/amalgamation/windows_config'] + include_dirs
     extra_compile_args = []
 else:
     extra_compile_args = ['-flax-vector-conversions']
@@ -203,7 +244,7 @@ kwargs = {
         'Tracker': 'https://github.com/ElementsProject/libwally-core/issues',
     },
     'packages': ['wallycore'],
-    'package_dir': {'': 'src/swig_python'},
+    'package_dir': {'': GEN_DIR + 'src/swig_python'},
     'py_modules': ['wallycore'],
     'ext_modules': [wally_ext]
 }

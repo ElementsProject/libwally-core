@@ -40,7 +40,7 @@ del swig_import_helper
 #include "../include/wally_transaction.h"
 #include "../include/wally_transaction_members.h"
 #include "../include/wally_elements.h"
-#include "../internal.h"
+#include "internal.h"
 
 #undef malloc
 #undef calloc

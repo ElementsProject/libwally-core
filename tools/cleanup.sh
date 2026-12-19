@@ -16,6 +16,11 @@ rm -f *~
 rm -f a.*
 rm -f aclocal.m4
 rm -rf build/
+rm -rf build-wheel/
+# "make distclean" above recreates these via the Makefile remake rule
+rm -f config.cache
+rm -f config.log
+rm -f config.status
 rm -f config.h.in
 rm -f configure
 rm -rf dist/
