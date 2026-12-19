@@ -83,10 +83,6 @@
 /* Global PSBT/PSET fields that must *not* be present in v2 */
 #define PSBT_GLOBAL_DISALLOWED_V2 PSBT_FT(PSBT_GLOBAL_UNSIGNED_TX)
 
-/* Allowable flag values for PSBT_GLOBAL_TX_MODIFIABLE/PSET_GLOBAL_TX_MODIFIABLE */
-#define PSBT_TXMOD_ALL_FLAGS (WALLY_PSBT_TXMOD_INPUTS | \
-                              WALLY_PSBT_TXMOD_OUTPUTS | \
-                              WALLY_PSBT_TXMOD_SINGLE)
 #define PSET_TXMOD_ALL_FLAGS (WALLY_PSET_TXMOD_RESERVED)
 
 

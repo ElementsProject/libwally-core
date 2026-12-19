@@ -367,7 +367,7 @@ class PSBTTests(unittest.TestCase):
 
         # V2: Modifiable flags
         self._throws(psbt_set_tx_modifiable_flags, None, 1)  # Null PSBT
-        self._throws(psbt_set_tx_modifiable_flags, p, 255)  # Invalid value
+        self._throws(psbt_set_tx_modifiable_flags, p, 256)  # Invalid value
         self._throws(psbt_get_tx_modifiable_flags, None)    # Null PSBT
         self._try_get_set_global_int(psbt_set_tx_modifiable_flags, None,
                                      psbt_get_tx_modifiable_flags, p, 1)

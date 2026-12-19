@@ -1626,8 +1626,7 @@ int wally_psbt_clear_fallback_locktime(struct wally_psbt *psbt) {
 }
 
 int wally_psbt_set_tx_modifiable_flags(struct wally_psbt *psbt, uint32_t flags) {
-    if (!psbt || psbt->version != PSBT_2 ||
-        (flags & ~PSBT_TXMOD_ALL_FLAGS))
+    if (!psbt || psbt->version != PSBT_2 || (flags & ~0xff))
         return WALLY_EINVAL;
     psbt->tx_modifiable_flags = flags;
     return WALLY_OK;
@@ -3043,8 +3042,6 @@ int wally_psbt_from_bytes(const unsigned char *bytes, size_t len,
                 break;
             case PSBT_GLOBAL_TX_MODIFIABLE:
                 (*output)->tx_modifiable_flags = pull_u8_subfield(cursor, max);
-                if ((*output)->tx_modifiable_flags & ~PSBT_TXMOD_ALL_FLAGS)
-                    ret = WALLY_EINVAL; /* Invalid flags */
                 break;
 #ifdef BUILD_ELEMENTS
             case PSET_FT(PSET_GLOBAL_SCALAR): {
