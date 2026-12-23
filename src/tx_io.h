@@ -3,6 +3,7 @@
 
 #include <include/wally_map.h>
 #include <include/wally_script.h>
+#include <include/wally_transaction.h>
 #include "ccan/ccan/crypto/sha256/sha256.h"
 
 /* Suggested initial size of a signing cache to avoid re-allocations */
@@ -36,5 +37,15 @@ int bip341_tapbranch_hash(const unsigned char *lhs, size_t lhs_len,
 int bip341_tapleaf_hash(unsigned char leaf_version,
                         const unsigned char *script, size_t script_len,
                         bool is_elements, unsigned char *bytes_out, size_t len) WARN_UNUSED_RESULT;
+
+#ifdef BUILD_ELEMENTS
+static inline bool txin_issuance_is_valid(const struct wally_tx_input *input)
+{
+    if ((input->features & WALLY_TX_IS_ISSUANCE) &&
+        !input->issuance_amount_len && !input->inflation_keys_len)
+        return false;
+    return true;
+}
+#endif
 
 #endif /* LIBWALLY_CORE_TX_IO_H */
