@@ -1040,6 +1040,19 @@ class TransactionTests(unittest.TestCase):
             self.assertEqual((WALLY_OK, length * 4), wally_tx_get_weight(tx))
             self.assertEqual(WALLY_OK, wally_tx_free(tx))
 
+        def check_tx_unserializable(txin=None, txout=None):
+            """Check that a tx holding the given input/output cannot be written"""
+            tx = pointer(wally_tx())
+            self.assertEqual(WALLY_OK, wally_tx_init_alloc(TX_MAX_VERSION, 0, 0, 0, tx))
+            if txin is not None:
+                self.assertEqual(WALLY_OK, wally_tx_add_input(tx, txin))
+            if txout is not None:
+                self.assertEqual(WALLY_OK, wally_tx_add_output(tx, txout))
+            self.assertEqual((WALLY_EINVAL, 0), wally_tx_get_length(tx, flags))
+            self.assertEqual((WALLY_EINVAL, 0), wally_tx_get_weight(tx))
+            self.assertEqual((WALLY_EINVAL, 0), wally_tx_to_bytes(tx, flags, None, 0))
+            self.assertEqual(WALLY_OK, wally_tx_free(tx))
+
         for hex_in, valid in values:
             ct, ct_len = make_cbuffer(hex_in)
             expected = WALLY_OK if valid else WALLY_EINVAL
@@ -1061,7 +1074,11 @@ class TransactionTests(unittest.TestCase):
                     None, 0, None, 0, amount, amount_len, keys, keys_len,
                     None, 0, None, 0, None, 0))
             if valid:
-                check_tx_serializes(ct, 3, txin=txin, txout=txout)
+                if ct is not None:
+                    check_tx_serializes(ct, 3, txin=txin, txout=txout)
+                else:
+                    # With both issuance amounts null serializing fails
+                    check_tx_unserializable(txin=txin, txout=txout)
 
         for hex_in, valid in assets:
             ct, ct_len = make_cbuffer(hex_in)
@@ -1217,6 +1234,58 @@ class TransactionTests(unittest.TestCase):
         self.assertEqual(9, txin.issuance_amount_len)
         self.assertEqual(0, txin.inflation_keys_len)
         self.assertEqual((WALLY_OK, issued_hex), wally_tx_to_hex(tx, USE_ELEMENTS))
+
+        # Building the bad input programmatically is allowed.
+        # The bad input can't be serialized, however.
+        txhash, txhash_len = make_cbuffer('00' * 32)
+        script, script_len = make_cbuffer('51')
+        nonce, nonce_len = make_cbuffer('11' * 32)
+        entropy, entropy_len = make_cbuffer('22' * 32)
+        asset, asset_len = make_cbuffer('01' + 'aa' * 32)
+        value, value_len = make_cbuffer('01' + '00' * 7 + '2a')
+        in_p = pointer(wally_tx_input())
+        out_p = pointer(wally_tx_output())
+        self.assertEqual(WALLY_OK, wally_tx_elements_input_init_alloc(
+            txhash, txhash_len, 0, 0xffffffff, script, script_len, None,
+            nonce, nonce_len, entropy, entropy_len,
+            None, 0, None, 0, None, 0, None, 0, None, in_p))
+        self.assertEqual(WALLY_OK, wally_tx_elements_output_init_alloc(
+            script, script_len, asset, asset_len, value, value_len,
+            None, 0, None, 0, None, 0, out_p))
+        bad_tx = pointer(wally_tx())
+        self.assertEqual(WALLY_OK, wally_tx_init_alloc(2, 0, 0, 0, bad_tx))
+        self.assertEqual(WALLY_OK, wally_tx_add_input(bad_tx[0], in_p[0]))
+        self.assertEqual(WALLY_OK, wally_tx_add_output(bad_tx[0], out_p[0]))
+        for flags in (USE_ELEMENTS, USE_ELEMENTS | ALLOW_PARTIAL):
+            self.assertEqual((WALLY_EINVAL, 0), wally_tx_get_length(bad_tx[0], flags))
+            self.assertEqual((WALLY_EINVAL, 0),
+                             wally_tx_to_bytes(bad_tx[0], flags, raw, raw_len))
+        self.assertEqual((WALLY_EINVAL, 0), wally_tx_get_weight(bad_tx[0]))
+        self.assertEqual((WALLY_EINVAL, 0), wally_tx_get_vsize(bad_tx[0]))
+
+        # Filling in one issuance amount makes the input a valid
+        # (re-)issuance: the very same transaction becomes writable
+        # again, and matches the issued_hex vector above
+        self.assertEqual(WALLY_OK,
+                         wally_tx_input_set_issuance_amount(bad_tx[0].inputs[0], value, value_len))
+        self.assertEqual((WALLY_OK, issued_hex), wally_tx_to_hex(bad_tx[0], USE_ELEMENTS))
+        self.assertEqual(WALLY_OK, wally_tx_free(bad_tx))
+
+        # Coinbase inputs never carry an issuance and are unaffected
+        cb_in_p = pointer(wally_tx_input())
+        self.assertEqual(WALLY_OK, wally_tx_elements_input_init_alloc(
+            txhash, txhash_len, 0xffffffff, 0xffffffff, script, script_len, None,
+            None, 0, None, 0, None, 0, None, 0, None, 0, None, 0, None, cb_in_p))
+        self.assertEqual(8, cb_in_p[0].features & 0x8) # WALLY_TX_IS_COINBASE
+        self.assertEqual(0, cb_in_p[0].features & IS_ISSUANCE)
+        cb_tx = pointer(wally_tx())
+        self.assertEqual(WALLY_OK, wally_tx_init_alloc(2, 0, 0, 0, cb_tx))
+        self.assertEqual(WALLY_OK, wally_tx_add_input(cb_tx[0], cb_in_p[0]))
+        self.assertEqual(WALLY_OK, wally_tx_add_output(cb_tx[0], out_p[0]))
+        ret, cb_hex = wally_tx_to_hex(cb_tx[0], USE_ELEMENTS)
+        self.assertEqual(WALLY_OK, ret)
+        self.assertEqual((WALLY_OK, cb_hex), wally_tx_to_hex(self.tx_deserialize_hex(cb_hex, True), USE_ELEMENTS))
+        self.assertEqual(WALLY_OK, wally_tx_free(cb_tx))
 
 
 if __name__ == '__main__':
