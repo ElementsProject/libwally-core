@@ -44,6 +44,7 @@ static bool tx_roundtrip(const char *tx_hex, const char *sighash_hex)
     size_t is_elements;
     int ret;
     const uint32_t flags = WALLY_TX_FLAG_USE_WITNESS;
+    bool has_issuance;
 
     /* Unserialize and serialize the tx and verify they match */
     ret = wally_tx_from_hex(tx_hex, flags | WALLY_TX_FLAG_USE_ELEMENTS, &tx);
@@ -78,11 +79,14 @@ static bool tx_roundtrip(const char *tx_hex, const char *sighash_hex)
     check_ret(ret);
 
     /* Test adding and removing inputs */
+    has_issuance = (in->features & WALLY_TX_IS_ISSUANCE) != 0;
     ret = wally_tx_elements_input_init_alloc(in->txhash, sizeof(in->txhash),
                                              in->index, in->sequence,
                                              in->script, in->script_len, in->witness,
-                                             in->blinding_nonce, SHA256_LEN,
-                                             in->entropy, SHA256_LEN,
+                                             has_issuance ? in->blinding_nonce : NULL,
+                                             has_issuance ? SHA256_LEN : 0,
+                                             has_issuance ? in->entropy : NULL,
+                                             has_issuance ? SHA256_LEN : 0,
                                              in->issuance_amount, in->issuance_amount_len,
                                              in->inflation_keys, in->inflation_keys_len,
                                              in->issuance_amount_rangeproof,
