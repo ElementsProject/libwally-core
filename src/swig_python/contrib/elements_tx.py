@@ -59,11 +59,10 @@ class ElementsTxTests(unittest.TestCase):
         if not is_elements_build():
             self.skipTest('Not applicable for non-elements builds')
         txhash, seq, script, witness_script = b'0' * 32, 0xffffffff, b'0000', b'000000'
-        nonce, entropy = b'0' * 32, b'0' * 32
         witness = tx_witness_stack_init(5)
         tx_witness_stack_add(witness, witness_script)
-        tx_input = tx_elements_input_init(txhash, 0, seq, script, witness, nonce, entropy)
-        tx_input_no_witness = tx_elements_input_init(txhash, 0, seq, script, None, nonce, entropy)
+        tx_input = tx_elements_input_init(txhash, 0, seq, script, witness)
+        tx_input_no_witness = tx_elements_input_init(txhash, 0, seq, script)
 
         ct_value = tx_confidential_value_from_satoshi(10000)
         tx_output = tx_elements_output_init(script, None, ct_value)
@@ -79,7 +78,7 @@ class ElementsTxTests(unittest.TestCase):
         tx_add_input(tx, tx_input)
         self.assertEqual(tx_get_witness_count(tx), 1)
         tx_add_input(tx, tx_input)
-        tx_add_elements_raw_input(tx, txhash, 0, seq, script, witness, nonce, entropy, None, None, None, None, None, 0)
+        tx_add_elements_raw_input(tx, txhash, 0, seq, script, witness, None, None, None, None, None, None, None, 0)
         with self.assertRaises(ValueError):
             tx_remove_input(tx, 4)
         tx_remove_input(tx, 2) # Remove last

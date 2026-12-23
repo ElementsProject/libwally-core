@@ -1723,6 +1723,8 @@ static int get_txin_issuance_size(const struct wally_tx_input *input,
         *issuance_rp_size = 0;
 #ifdef BUILD_ELEMENTS
     if (input->features & WALLY_TX_IS_ISSUANCE) {
+        if (!txin_issuance_is_valid(input))
+            return WALLY_EINVAL; /* "Superfluous issuance record" */
         if (!ct_len_is_valid(input->issuance_amount, input->issuance_amount_len,
                              confidential_value_length_from_bytes) ||
             !ct_len_is_valid(input->inflation_keys, input->inflation_keys_len,
