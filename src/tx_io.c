@@ -1114,6 +1114,9 @@ int wally_tx_get_input_signature_hash(
 #ifdef BUILD_ELEMENTS
     if (wally_tx_is_elements(tx, &is_elements) != WALLY_OK)
         return WALLY_EINVAL;
+    for (size_t i = 0; is_elements && i < tx->num_inputs; ++i)
+        if (!txin_issuance_is_valid(tx->inputs + i))
+            return WALLY_EINVAL;
 #else
     (void)is_elements;
 #endif

@@ -1263,12 +1263,45 @@ class TransactionTests(unittest.TestCase):
         self.assertEqual((WALLY_EINVAL, 0), wally_tx_get_weight(bad_tx[0]))
         self.assertEqual((WALLY_EINVAL, 0), wally_tx_get_vsize(bad_tx[0]))
 
+        # Signing must also fail
+        sig_out, sig_len = make_cbuffer('00' * 32)
+        for flags in (0, USE_WITNESS):
+            self.assertEqual(WALLY_EINVAL, wally_tx_get_elements_signature_hash(
+                bad_tx[0], 0, script, script_len, value, value_len,
+                0x01, flags, sig_out, sig_len))
+
+        values = pointer(wally_map())
+        self.assertEqual(WALLY_OK, wally_map_init_alloc(1, None, values))
+        self.assertEqual(WALLY_OK, wally_map_add_integer(values, 0, value, value_len))
+        self.assertEqual(WALLY_EINVAL, wally_tx_get_input_signature_hash(
+            bad_tx[0], 0, None, None, values, script, script_len,
+            0, 0xffffffff, None, 0, None, 0, 0x01, SIGTYPE_PRE_SW,
+            None, sig_out, sig_len))
+
         # Filling in one issuance amount makes the input a valid
         # (re-)issuance: the very same transaction becomes writable
         # again, and matches the issued_hex vector above
         self.assertEqual(WALLY_OK,
                          wally_tx_input_set_issuance_amount(bad_tx[0].inputs[0], value, value_len))
         self.assertEqual((WALLY_OK, issued_hex), wally_tx_to_hex(bad_tx[0], USE_ELEMENTS))
+
+        # … and it can be signed again: the resulting signature hash
+        # must match the one for the identical parsed transaction
+        self.assertEqual(WALLY_OK, wally_tx_get_elements_signature_hash(
+            bad_tx[0], 0, script, script_len, value, value_len, 0x01, 0, sig_out, sig_len))
+        issued_tx = self.tx_deserialize_hex(issued_hex, True)
+        other_out, other_len = make_cbuffer('00' * 32)
+        self.assertEqual(WALLY_OK, wally_tx_get_elements_signature_hash(
+            issued_tx, 0, script, script_len, value, value_len, 0x01, 0, other_out, other_len))
+        self.assertEqual(sig_out[:sig_len], other_out[:other_len])
+
+        # … and once completed, the engine produces that same hash
+        self.assertEqual(WALLY_OK, wally_tx_get_input_signature_hash(
+            bad_tx[0], 0, None, None, values, script, script_len,
+            0, 0xffffffff, None, 0, None, 0, 0x01, SIGTYPE_PRE_SW,
+            None, sig_out, sig_len))
+        self.assertEqual(sig_out[:sig_len], other_out[:other_len])
+        self.assertEqual(WALLY_OK, wally_map_free(values))
         self.assertEqual(WALLY_OK, wally_tx_free(bad_tx))
 
         # Coinbase inputs never carry an issuance and are unaffected
