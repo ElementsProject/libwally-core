@@ -4480,9 +4480,15 @@ static int psbt_build_input(const struct wally_psbt_input *src,
         struct wally_map_item issuance_amount_item = { NULL, 0, issuance_amount, sizeof(issuance_amount) };
         struct wally_map_item inflation_keys_item = { NULL, 0, inflation_keys, sizeof(inflation_keys) };
         uint32_t src_index = src->index;
+        const bool has_issuance = src->issuance_amount || src->inflation_keys ||
+                                  issuance_amount_commitment || inflation_keys_commitment;
 
-        if (src->issuance_amount || src->inflation_keys || issuance_amount_commitment || inflation_keys_commitment)
+        if (has_issuance)
             src_index |= WALLY_TX_ISSUANCE_FLAG;
+        else if (issuance_blinding_nonce || issuance_asset_entropy) {
+            /* Under elements, an issuance with both amounts null is invalid */
+            return WALLY_EINVAL; /* Elements: "Superfluous issuance record" */
+        }
 
         if (src->pegin_witness)
             src_index |= WALLY_TX_PEGIN_FLAG; /* Derived from pegin witness alone */
