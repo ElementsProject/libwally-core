@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.18)
 
 project(
   libwallycore
-  VERSION 1.6.1
+  VERSION 1.7.0
   DESCRIPTION "A collection of useful primitives for cryptocurrency wallets"
   LANGUAGES C
 )
@@ -51,7 +51,7 @@ set(SECP256K1_ENABLE_MODULE_GENERATOR ${WALLYCORE_BUILD_ELEMENTS})
 set(SECP256K1_ENABLE_MODULE_RANGEPROOF ${WALLYCORE_BUILD_ELEMENTS})
 set(SECP256K1_ENABLE_MODULE_SURJECTIONPROOF ${WALLYCORE_BUILD_ELEMENTS})
 set(SECP256K1_ENABLE_MODULE_WHITELIST ${WALLYCORE_BUILD_ELEMENTS})
-set(SECP256K1_ENABLE_MODULE_MUSIG OFF)
+set(SECP256K1_ENABLE_MODULE_MUSIG ON)
 set(SECP256K1_ENABLE_MODULE_ECDSA_ADAPTOR OFF)
 set(SECP256K1_ENABLE_MODULE_ECDSA_S2C ON)
 set(SECP256K1_ENABLE_MODULE_BPPP OFF)
@@ -82,6 +82,18 @@ if(WALLYCORE_ENABLE_FUZZING)
     target_link_libraries(fuzz_tx_from_bytes PRIVATE wallycore)
     target_link_options(fuzz_tx_from_bytes PRIVATE -fsanitize=fuzzer)
     set_target_properties(fuzz_tx_from_bytes PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/fuzz)
+
+    add_executable(fuzz_descriptor fuzz/fuzz_descriptor.c)
+    target_include_directories(fuzz_descriptor PRIVATE include)
+    target_link_libraries(fuzz_descriptor PRIVATE wallycore)
+    target_link_options(fuzz_descriptor PRIVATE -fsanitize=fuzzer)
+    set_target_properties(fuzz_descriptor PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/fuzz)
+
+    add_executable(fuzz_psbt_musig2 fuzz/fuzz_psbt_musig2.c)
+    target_include_directories(fuzz_psbt_musig2 PRIVATE include)
+    target_link_libraries(fuzz_psbt_musig2 PRIVATE wallycore)
+    target_link_options(fuzz_psbt_musig2 PRIVATE -fsanitize=fuzzer)
+    set_target_properties(fuzz_psbt_musig2 PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/fuzz)
 endif()
 
 if(NOT WALLYCORE_ENABLE_TESTS)

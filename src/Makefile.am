@@ -19,6 +19,7 @@ include_HEADERS += $(top_srcdir)/include/wally_crypto.h
 include_HEADERS += $(top_srcdir)/include/wally_descriptor.h
 include_HEADERS += $(top_srcdir)/include/wally_elements.h
 include_HEADERS += $(top_srcdir)/include/wally_map.h
+include_HEADERS += $(top_srcdir)/include/wally_musig.h
 include_HEADERS += $(top_srcdir)/include/wally_psbt.h
 include_HEADERS += $(top_srcdir)/include/wally_psbt_members.h
 include_HEADERS += $(top_srcdir)/include/wally_script.h
@@ -138,11 +139,15 @@ libwallycore_la_SOURCES = \
     hmac.c \
     internal.c \
     map.c \
+    miniscript_decode.c \
+    miniscript_satisfy.c \
     mnemonic.c \
+    musig.c \
     pbkdf2.c \
     psbt.c \
     pullpush.c \
     script.c \
+    script_iter.c \
     scrypt.c \
     sign.c \
     symmetric.c \
@@ -170,6 +175,7 @@ libwallycore_la_INCLUDES = \
     include/wally_descriptor.h \
     include/wally_elements.h \
     include/wally_map.h \
+    include/wally_musig.h \
     include/wally_psbt.h \
     include/wally_psbt_members.h \
     include/wally_script.h \
@@ -179,11 +185,11 @@ libwallycore_la_INCLUDES = \
 
 if SHARED_BUILD_ENABLED
 # Increment at every ABI change (whether breaking or non-breaking)
-LT_VER_CURRENT = 11
+LT_VER_CURRENT = 12
 # Increment at every release, but reset to 0 at every ABI change
 LT_VER_REVISION = 0
 # Increment at every ABI change, but reset to 0 if breaking
-LT_VER_AGE = 1
+LT_VER_AGE = 0
 # The library filename will be "libwallycore.so.$((current-age)).$((age)).$((revision))",
 # and the soname will be "libwallycore.so.$((current-age))".
 # Do NOT try to make the library version-info follow the project release version number!
@@ -246,6 +252,12 @@ test_script_SOURCES = ctest/test_script.c
 test_script_CFLAGS = $(TESTS_CFLAGS)
 test_script_LDADD = $(lib_LTLIBRARIES) @CTEST_EXTRA_STATIC@
 
+TESTS += test_script_iter
+noinst_PROGRAMS += test_script_iter
+test_script_iter_SOURCES = ctest/test_script_iter.c script_iter.c
+test_script_iter_CFLAGS = $(TESTS_CFLAGS)
+test_script_iter_LDADD = $(lib_LTLIBRARIES) @CTEST_EXTRA_STATIC@
+
 TESTS += test_tx
 noinst_PROGRAMS += test_tx
 test_tx_SOURCES = ctest/test_tx.c
@@ -257,6 +269,18 @@ noinst_PROGRAMS += test_descriptor
 test_descriptor_SOURCES = ctest/test_descriptor.c
 test_descriptor_CFLAGS = $(TESTS_CFLAGS)
 test_descriptor_LDADD = $(lib_LTLIBRARIES) @CTEST_EXTRA_STATIC@
+
+TESTS += test_miniscript_decode
+noinst_PROGRAMS += test_miniscript_decode
+test_miniscript_decode_SOURCES = ctest/test_miniscript_decode.c miniscript_decode.c script_iter.c
+test_miniscript_decode_CFLAGS = $(TESTS_CFLAGS)
+test_miniscript_decode_LDADD = $(lib_LTLIBRARIES) @CTEST_EXTRA_STATIC@
+
+TESTS += test_miniscript_satisfy
+noinst_PROGRAMS += test_miniscript_satisfy
+test_miniscript_satisfy_SOURCES = ctest/test_miniscript_satisfy.c miniscript_satisfy.c miniscript_decode.c script_iter.c
+test_miniscript_satisfy_CFLAGS = $(TESTS_CFLAGS)
+test_miniscript_satisfy_LDADD = $(lib_LTLIBRARIES) @CTEST_EXTRA_STATIC@
 
 if BUILD_ELEMENTS
 TESTS += test_elements_tx
@@ -309,8 +333,12 @@ check-libwallycore:
 	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_internal.py
 	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_map.py
 	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_mnemonic.py
+	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_musig.py
+	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_musig_vectors.py
+	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_musig_interop.py
 	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_psbt.py
 	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_pbkdf2.py
+	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_satisfier_diff.py
 	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_script.py
 	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_scrypt.py
 	$(AM_V_at)$(PYTHON_TEST) $(srcdir)/test/test_sign.py
@@ -336,6 +364,7 @@ check-swig-python:
 	$(AM_V_at)$(top_builddir)/venv/bin/python $(srcdir)/swig_python/contrib/coinselection.py
 	$(AM_V_at)$(top_builddir)/venv/bin/python $(srcdir)/swig_python/contrib/descriptor.py
 	$(AM_V_at)$(top_builddir)/venv/bin/python $(srcdir)/swig_python/contrib/mnemonic.py
+	$(AM_V_at)$(top_builddir)/venv/bin/python $(srcdir)/swig_python/contrib/musig.py
 	$(AM_V_at)$(top_builddir)/venv/bin/python $(srcdir)/swig_python/contrib/psbt.py
 	$(AM_V_at)$(top_builddir)/venv/bin/python $(srcdir)/swig_python/contrib/sha.py
 	$(AM_V_at)$(top_builddir)/venv/bin/python $(srcdir)/swig_python/contrib/signmessage.py

@@ -1,5 +1,5 @@
 AC_PREREQ([2.60])
-AC_INIT([libwallycore],[1.6.1])
+AC_INIT([libwallycore],[1.7.0])
 AC_CONFIG_AUX_DIR([tools/build-aux])
 AC_CONFIG_MACRO_DIR([tools/build-aux/m4])
 AC_CONFIG_SRCDIR([src/mnemonic.h])
@@ -350,6 +350,7 @@ AM_COND_IF([LINK_SYSTEM_SECP256K1], [
     ])
     AM_COND_IF([BUILD_STANDARD_SECP], [], [
         CHECK_MODULE([ecdsa-s2c], [secp256k1_ecdsa_s2c_sign])
+        CHECK_MODULE([musig], [secp256k1_musig_pubkey_agg])
     ])
     AS_IF([test -n "${missing_modules}"], [
         AC_MSG_ERROR([system-installed $with_system_secp256k1 does not support these required modules:${missing_modules}])
@@ -534,7 +535,7 @@ export LD
 export LDFLAGS
 
 AM_COND_IF([LINK_SYSTEM_SECP256K1], [], [
-	AX_SUBDIRS_CONFIGURE([src/secp256k1], [[--disable-shared], [--enable-static], [--with-pic], [--enable-experimental], [--enable-module-ecdh], [--enable-module-recovery], [--enable-module-extrakeys], [--enable-module-schnorrsig], [$secp_generator_opt], [$secp_rangeproof_opt], [$secp_surjectionproof_opt], [$secp_whitelist_opt], [--enable-module-ecdsa-s2c], [$secp256k1_test_opt], [$secp_window_opt], [$secp_gen_kb_opt], [--enable-exhaustive-tests=no], [--enable-benchmark=no], [--disable-dependency-tracking], [$secp_asm]])
+	AX_SUBDIRS_CONFIGURE([src/secp256k1], [[--disable-shared], [--enable-static], [--with-pic], [--enable-experimental], [--enable-module-ecdh], [--enable-module-recovery], [--enable-module-extrakeys], [--enable-module-schnorrsig], [--enable-module-musig], [$secp_generator_opt], [$secp_rangeproof_opt], [$secp_surjectionproof_opt], [$secp_whitelist_opt], [--enable-module-ecdsa-s2c], [$secp256k1_test_opt], [$secp_window_opt], [$secp_gen_kb_opt], [--enable-exhaustive-tests=no], [--enable-benchmark=no], [--disable-dependency-tracking], [$secp_asm]])
 ])
 
 AC_OUTPUT

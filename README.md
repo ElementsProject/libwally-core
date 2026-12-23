@@ -166,7 +166,7 @@ with wasi-sdk, where it would import `random_get` from WASI.
 For non-development use, you can install wally from PyPI with `pip` as follows:
 
 ```
-pip install wallycore==1.6.1
+pip install wallycore==1.7.0
 ```
 
 For development, you can build and install wally using:
