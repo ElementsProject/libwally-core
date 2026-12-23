@@ -1,5 +1,94 @@
 # Changes
 
+## Version 1.7.0
+
+This release contains important bug and security fixes; users are advised
+to update as soon as possible.
+
+This release contains ABI changes; it is not ABI compatible with prior versions.
+Behaviour also changes in several areas:
+- PSBT/PSET parsing, serialization, combining and updating are significantly
+  stricter than previous releases.
+- PSBT/PSET combining is now explicitly non-atomic and performs more checks
+  on the validity of the combined result. Callers should combine into a cloned
+  copy if atomicity is required.
+- PSBT/PSET extraction now checks the extracted tx validity more carefully.
+- Transaction parsing, serialization and updating are also stricter,
+  particularly for Elements transactions.
+- Descriptor parsing now expects sane root descriptors in almost all cases.
+- Many functions now reject invalid input that was previously accepted.
+
+Please test this version thoroughly before upgrading, particularly if your
+code constructs PSBTs programmatically.
+
+The authors would like to thank @odudex, @habakan, @bitcoisas, @kkdao,
+@pythcoiner, Matt Whitlock, @angelonardone, @7TYPX, 21 Fruits,
+Nguyen Thanh Nam (@Drax3041-tech), tcp-raw, Security Researcher, Pacman
+and Guillermo Rodas for reporting issues, reviewing, testing and contributing
+features to this release.
+
+### Added
+- python: Add support and release wheels for Python 3.15.
+- cmake: The CMake build is now a first-class supported build option.
+  See README.md for details.
+- crypto: Signatures are now verified after signing to defeat glitch attacks.
+- descriptor: Add WALLY_MS_IS_RAW_EXPR to identify raw()/rawtr() descriptors.
+- descriptor: rawtr() can now be parsed for Elements networks.
+- tx: Add WALLY_TX_FLAG_COMPLETE to reject trailing data when parsing.
+- wasm: Add descriptor_to_addresses() support.
+
+### Changed
+- bip32: bip32_key_init now derives and verifies the pubkey and hash.
+- tx: Reject invalid amounts for Bitcoin txs and Satoshi values for Elements.
+- tx: Improve Elements asset/value/nonce commitment validation.
+- descriptor: WALLY_MINISCRIPT_TAPSCRIPT now implies WALLY_MINISCRIPT_ONLY.
+- descriptor: A root expression is now required for all sane parses, not only
+  for descriptors.
+- descriptor: Parsing a bare miniscript/tapscript fragment now requires
+  WALLY_MINISCRIPT_ALLOW_NON_SANE.
+- descriptor: Elements 'el' prefix handling is standardized to the behaviour
+  of elements-miniscript in the absence of any other specification.
+- descriptor: Reject '#' in, and allow empty, substitution variables.
+- descriptor: descriptor_to_addresses() now accepts child_num up to the last
+  non-hardened child, and requires num_outputs to be non-zero.
+- psbt: The number of items in global, input and output maps are now limited
+  to 1000 when parsing to prevent excessive resource usage.
+- psbt: The previous txid and output index of an input are now validated
+  against the non-witness UTXO whenever either is set, including during
+  parsing. Setting a UTXO also validates against the previous txid/index.
+- psbt: Previous txid is now required for v2 inputs unless PARSE_FLAG_LOOSE
+  is given.
+- pset: Combining now checks and merges all blinding fields, including
+  explicit and blinding proofs and the blinder index.
+- pset: Combining outputs that are blinded with the explicit asset removed is
+  now allowed when their asset commitments match.
+- python: The wheel-shipped libwallycore.so is no longer linked with Python.
+- python: The --enable-python-manylinux configure option has been removed as
+  it is now redundant.
+- build: --enable-minimal now shrinks the secp precomputed table sizes.
+- build: Only build Elements-specific secp modules under Elements builds.
+- deps: Bump libsecp256k1-zkp, wasm dependencies and CI images.
+
+### Fixed
+- psbt: Only clear finalization data when we actually finalized the input.
+- psbt: Setting a UTXO or witness UTXO that does not match the other or the
+  previous spent output index now returns an error.
+- psbt: fix taproot leaf sig combining when different leaves are signed for.
+- psbt: previous txid is now correctly cleared when downgrading from v2 to v0.
+- psbt: Unknown PSBT_GLOBAL_TX_MODIFIABLE flags are now accepted per BIP-370.
+- descriptor: Various fixes to parsing behaviour and compatibility with other
+  implementations.
+- descriptor: Fix key uniqueness checks in taproot contexts.
+- descriptor: rawtr() is now correctly marked as WALLY_MS_IS_TAPROOT.
+- swig: Fixes for typemap handling of output string arrays.
+- java: Various compile and test fixes.
+- build: Various build and warning fixes. Improve the speed of parallel builds,
+  and make out-of-tree builds work correctly.
+- general: Fix a number of missing parameter validation cases, allocation
+  overflows, numeric over/underflow and memory leaks under error conditions.
+- general: Several belt-and-braces extra checks for resilience under external
+  memory changes.
+
 ## Version 1.6.1
 
 ### Added
