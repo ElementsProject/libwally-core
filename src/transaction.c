@@ -12,6 +12,7 @@
 #include "pullpush.h"
 #include "script.h"
 #include "script_int.h"
+#include "tx_io.h"
 
 #define WALLY_TX_ALL_FLAGS \
     (WALLY_TX_FLAG_USE_WITNESS | WALLY_TX_FLAG_USE_ELEMENTS | \
@@ -2551,6 +2552,12 @@ static int tx_from_bytes(const unsigned char *bytes, size_t bytes_len,
         if (ret != WALLY_OK)
             goto fail;
         (*output)->num_inputs += 1;
+#ifdef BUILD_ELEMENTS
+        if (!txin_issuance_is_valid(&(*output)->inputs[i])) {
+            ret = WALLY_EINVAL;
+            goto fail;
+        }
+#endif
     }
 
     p += varint_from_bytes(p, &tmp);

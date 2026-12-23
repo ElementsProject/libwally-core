@@ -1174,6 +1174,50 @@ class TransactionTests(unittest.TestCase):
         self.assertEqual(malloc_fail_loop(check_clone), WALLY_OK)
         wally_tx_input_free(src)
 
+    def test_elements_superfluous_issuance(self):
+        """Tests for Elements inputs with the issuance flag but no amounts"""
+        if not wally_is_elements_build()[1]:
+            self.skipTest('Elements support not enabled')
+
+        IS_ISSUANCE = 0x02 # WALLY_TX_IS_ISSUANCE
+
+        # Tx: the input has issuance flag and null issuance_amount/inflation_keys
+        tx_hex = (
+            '0200000000'            +  # version, witness flag
+            '01'                    +  # 1 input
+            '00' * 32               +  # prevout hash
+            '00000080'              +  # index 0 with OUTPOINT_ISSUANCE_FLAG
+            '0151'                  +  # scriptSig OP_TRUE
+            'ffffffff'              +  # sequence
+            '11' * 32               +  # assetBlindingNonce
+            '22' * 32               +  # assetEntropy
+            '00'                    +  # issuance amount: null
+            '00'                    +  # inflation keys: null
+            '01'                    +  # 1 output
+            '01' + 'aa' * 32        +  # explicit asset
+            '01' + '00' * 7 + '2a'  +  # explicit value 42
+            '00'                    +  # output nonce: null
+            '0151'                  +  # scriptPubKey OP_TRUE
+            '00000000')                # locktime
+        raw, raw_len = make_cbuffer(tx_hex)
+
+        # Must not parse
+        self.assertEqual(WALLY_EINVAL,
+                         wally_tx_from_hex(tx_hex, USE_ELEMENTS, pointer(wally_tx())))
+        self.assertEqual(WALLY_EINVAL,
+                         wally_tx_from_bytes(raw, raw_len, USE_ELEMENTS, pointer(wally_tx())))
+
+        # Same tx with a non-null issuance amount is valid and must round-trip.
+        # replace the null issuance amount with explicit 42.
+        issued_hex = tx_hex.replace('22' * 32 + '00',
+                                    '22' * 32 + '01' + '00' * 7 + '2a')
+        tx = self.tx_deserialize_hex(issued_hex, True)
+        txin = tx.inputs[0]
+        self.assertEqual(IS_ISSUANCE, txin.features & IS_ISSUANCE)
+        self.assertEqual(9, txin.issuance_amount_len)
+        self.assertEqual(0, txin.inflation_keys_len)
+        self.assertEqual((WALLY_OK, issued_hex), wally_tx_to_hex(tx, USE_ELEMENTS))
+
 
 if __name__ == '__main__':
     unittest.main()
