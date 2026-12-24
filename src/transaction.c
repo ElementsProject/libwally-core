@@ -10,6 +10,7 @@
 
 #include <limits.h>
 #include "pullpush.h"
+#include "tx_io.h"
 #include "script.h"
 #include "script_int.h"
 
@@ -2279,6 +2280,50 @@ int wally_tx_to_hex(const struct wally_tx *tx, uint32_t flags,
     return tx_to_hex_or_txid(tx, flags, output, NULL, 0, is_elements);
 }
 
+/* Hash the txid without serializing the tx, which can be large (e.g. a PSBT
+ * non-witness UTXO) compared to the memory available on embedded devices.
+ */
+static int btc_tx_get_txid(const struct wally_tx *tx,
+                           unsigned char *bytes_out, size_t len)
+{
+    uint32_t flags = WALLY_TX_FLAG_ALLOW_PARTIAL | WALLY_TX_FLAG_PRE_BIP144;
+    struct sha256_ctx ctx;
+    struct sha256 hash;
+    unsigned char buff[sizeof(uint64_t) + 1];
+    size_t i;
+
+    if (!tx_check_args(tx, &flags, false) || !bytes_out || len != WALLY_TXHASH_LEN)
+        return WALLY_EINVAL;
+
+    sha256_init(&ctx);
+    sha256_le32(&ctx, tx->version);
+    sha256_update(&ctx, buff, varint_to_bytes(tx->num_inputs, buff));
+    for (i = 0; i < tx->num_inputs; ++i) {
+        const struct wally_tx_input *input = tx->inputs + i;
+        uint32_t index = input->index;
+        if (input->features & WALLY_TX_IS_ISSUANCE)
+            return WALLY_EINVAL;
+        if (input->features & WALLY_TX_IS_PEGIN)
+            index |= WALLY_TX_PEGIN_FLAG;
+        sha256_update(&ctx, input->txhash, sizeof(input->txhash));
+        sha256_le32(&ctx, index);
+        hash_varbuff(&ctx, input->script, input->script_len);
+        sha256_le32(&ctx, input->sequence);
+    }
+    sha256_update(&ctx, buff, varint_to_bytes(tx->num_outputs, buff));
+    for (i = 0; i < tx->num_outputs; ++i) {
+        const struct wally_tx_output *output = tx->outputs + i;
+        if (output->features & WALLY_TX_IS_ELEMENTS)
+            return WALLY_EINVAL;
+        sha256_le64(&ctx, output->satoshi);
+        hash_varbuff(&ctx, output->script, output->script_len);
+    }
+    sha256_le32(&ctx, tx->locktime);
+    if (!sha256_done(&ctx, &hash))
+        return WALLY_ERROR;
+    return wally_sha256(hash.u.u8, sizeof(hash), bytes_out, len);
+}
+
 int wally_tx_get_txid(const struct wally_tx *tx, unsigned char *bytes_out, size_t len)
 {
     uint32_t flags = WALLY_TX_FLAG_ALLOW_PARTIAL;
@@ -2289,7 +2334,7 @@ int wally_tx_get_txid(const struct wally_tx *tx, unsigned char *bytes_out, size_
         return WALLY_EINVAL;
 #endif
     if (!is_elements)
-        flags |= WALLY_TX_FLAG_PRE_BIP144;
+        return btc_tx_get_txid(tx, bytes_out, len);
     return tx_to_hex_or_txid(tx, flags, NULL, bytes_out, len, is_elements);
 }
 
