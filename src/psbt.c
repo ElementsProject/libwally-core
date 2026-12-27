@@ -4483,15 +4483,14 @@ static int psbt_build_input(const struct wally_psbt_input *src,
         const bool has_issuance = src->issuance_amount || src->inflation_keys ||
                                   issuance_amount_commitment || inflation_keys_commitment;
 
-        if (has_issuance)
-            src_index |= WALLY_TX_ISSUANCE_FLAG;
-        else if (issuance_blinding_nonce || issuance_asset_entropy) {
+        if (!has_issuance && (issuance_blinding_nonce || issuance_asset_entropy)) {
             /* Under elements, an issuance with both amounts null is invalid */
             return WALLY_EINVAL; /* Elements: "Superfluous issuance record" */
         }
 
-        if (src->pegin_witness)
-            src_index |= WALLY_TX_PEGIN_FLAG; /* Derived from pegin witness alone */
+        /* Elements: the input is a peg-in if peg-in witness is not empty */
+        if (src->pegin_witness && src->pegin_witness->num_items)
+            src_index |= WALLY_TX_PEGIN_FLAG;
 
         /* FIXME: Pegin parameters need to be set for pegins to work */
         /* NOTE: This is an area of PSET that needs improvement */

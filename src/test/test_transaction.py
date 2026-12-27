@@ -1108,7 +1108,7 @@ class TransactionTests(unittest.TestCase):
         # prefix, or with a mismatched pointer/length pair
         self.assertEqual(WALLY_OK, wally_tx_init_alloc(TX_MAX_VERSION, 0, 0, 0, raw_tx))
         self.assertEqual(WALLY_OK, wally_tx_add_elements_raw_input(
-            raw_tx, txhash, txhash_len, 0x80000000, 0xffffffff, None, 0, None,
+            raw_tx, txhash, txhash_len, 0, 0xffffffff, None, 0, None,
             txhash, txhash_len, None, 0, *make_cbuffer(values[0][0]),
             *make_cbuffer(values[0][0]), None, 0, None, 0, None, 0))
         self.assertEqual(WALLY_OK, wally_tx_add_elements_raw_output(
@@ -1190,6 +1190,57 @@ class TransactionTests(unittest.TestCase):
 
         self.assertEqual(malloc_fail_loop(check_clone), WALLY_OK)
         wally_tx_input_free(src)
+
+    def test_elements_raw_input_features(self):
+        """Tests that adding raw Elements inputs sets issuance/peg-in features"""
+        if not wally_is_elements_build()[1]:
+            self.skipTest('Elements support not enabled')
+
+        IS_ISSUANCE, IS_PEGIN = 0x02, 0x04 # WALLY_TX_IS_ISSUANCE/WALLY_TX_IS_PEGIN
+        ISSUANCE_FLAG, PEGIN_FLAG = 0x80000000, 0x40000000
+        txhash, txhash_len = make_cbuffer('11' * 32)
+        nonce, nonce_len = make_cbuffer('22' * 32)
+        value, value_len = make_cbuffer('010000000000000001')
+        pegin_witness = pointer(wally_tx_witness_stack())
+        self.assertEqual(WALLY_OK, wally_tx_witness_stack_init_alloc(1, pegin_witness))
+        self.assertEqual(WALLY_OK, wally_tx_witness_stack_add(pegin_witness, value, value_len))
+        empty_witness = pointer(wally_tx_witness_stack())
+        self.assertEqual(WALLY_OK, wally_tx_witness_stack_init_alloc(0, empty_witness))
+
+        # The issuance feature is set from the issuance data given: the
+        # issuance flag does not need to be passed in the utxo index, but
+        # is respected if it is. The peg-in feature is only set from the
+        # peg-in flag: passing a peg-in witness does not make the input a
+        # peg-in. Both flags are always masked out of the index.
+        for flags in [0, ISSUANCE_FLAG, PEGIN_FLAG, ISSUANCE_FLAG | PEGIN_FLAG]:
+            for amount, keys, pegin, expected in [
+                (False, False, None,          0),
+                (True,  False, None,          IS_ISSUANCE),
+                (False, True,  None,          IS_ISSUANCE),
+                (True,  True,  None,          IS_ISSUANCE),
+                (False, False, pegin_witness, 0),
+                (True,  False, pegin_witness, IS_ISSUANCE),
+                (False, False, empty_witness, 0),
+            ]:
+                if flags & ISSUANCE_FLAG:
+                    expected |= IS_ISSUANCE
+                if flags & PEGIN_FLAG:
+                    expected |= IS_PEGIN
+                tx = pointer(wally_tx())
+                self.assertEqual(WALLY_OK, wally_tx_init_alloc(2, 0, 1, 1, tx))
+                self.assertEqual(WALLY_OK, wally_tx_add_elements_raw_input(
+                    tx, txhash, txhash_len, 5 | flags, 0xffffffff, None, 0, None,
+                    nonce, nonce_len, nonce, nonce_len,
+                    value if amount else None, value_len if amount else 0,
+                    value if keys else None, value_len if keys else 0,
+                    None, 0, None, 0, pegin, 0))
+                txin = tx.contents.inputs[0]
+                self.assertEqual(5, txin.index)
+                self.assertEqual(expected, txin.features & (IS_ISSUANCE | IS_PEGIN))
+                self.assertEqual(WALLY_OK, wally_tx_free(tx))
+
+        self.assertEqual(WALLY_OK, wally_tx_witness_stack_free(pegin_witness))
+        self.assertEqual(WALLY_OK, wally_tx_witness_stack_free(empty_witness))
 
     def test_elements_superfluous_issuance(self):
         """Tests for Elements inputs with the issuance flag but no amounts"""

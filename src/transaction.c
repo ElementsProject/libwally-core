@@ -1344,8 +1344,9 @@ static int tx_add_elements_raw_input_at(
     if (is_coinbase)
         input.features |= WALLY_TX_IS_COINBASE;
     else if (is_elements) {
-        if (utxo_index & WALLY_TX_ISSUANCE_FLAG)
-            input.features |= WALLY_TX_IS_ISSUANCE;
+        if ((utxo_index & WALLY_TX_ISSUANCE_FLAG) ||
+            issuance_amount || inflation_keys)
+            input.features |= WALLY_TX_IS_ISSUANCE; /* Inferred if not flagged */
         if (utxo_index & WALLY_TX_PEGIN_FLAG)
             input.features |= WALLY_TX_IS_PEGIN;
     }
