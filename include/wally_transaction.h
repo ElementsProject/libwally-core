@@ -594,10 +594,12 @@ WALLY_CORE_API int wally_tx_remove_output(
     size_t index);
 
 /**
- * Get the number of inputs in a transaction that have witness data.
+ * Get the number of inputs and outputs in a transaction that have witness data.
  *
  * :param tx: The transaction to get the witnesses count from.
- * :param written: Destination for the number of witness-containing inputs.
+ * :param written: Destination for the number of witness-containing inputs/outputs.
+ *
+ * .. note:: Only Elements transactions have output witness data.
  */
 WALLY_CORE_API int wally_tx_get_witness_count(
     const struct wally_tx *tx,
