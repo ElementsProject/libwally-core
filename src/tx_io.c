@@ -270,6 +270,26 @@ static void txio_hash_and_cache_bytes(cursor_io *io,
     }
 }
 
+/* Note the caller must initialize io->ctx after calling */
+static void txio_init(cursor_io *io, struct wally_map *cache,
+                      unsigned char *bytes_out, size_t len)
+{
+    io->cache = cache;
+    io->cursor = bytes_out;
+    io->max = len;
+    io->hash_failed = false;
+}
+
+static uint8_t txin_get_outpoint_flag(const struct wally_tx_input *txin)
+{
+    uint8_t outpoint_flag = 0;
+    if (txin->features & WALLY_TX_IS_ISSUANCE)
+        outpoint_flag |= WALLY_TX_ISSUANCE_FLAG >> 24;
+    if (txin->features & WALLY_TX_IS_PEGIN)
+        outpoint_flag |= WALLY_TX_PEGIN_FLAG >> 24;
+    return outpoint_flag;
+}
+
 static int txio_done(cursor_io *io, uint32_t flags)
 {
     struct sha256 hash;
@@ -363,15 +383,8 @@ static void txio_hash_sha_outpoint_flags(cursor_io *io, const struct wally_tx *t
     if (!txio_hash_cached_item(io, TXIO_SHA_OUTPOINT_FLAGS)) {
         struct sha256_ctx ctx;
         sha256_init(&ctx);
-        for (size_t i = 0; i < tx->num_inputs; ++i) {
-            const struct wally_tx_input *txin = tx->inputs + i;
-            uint8_t v = 0;
-            if (txin->features & WALLY_TX_IS_ISSUANCE)
-                v |= WALLY_TX_ISSUANCE_FLAG >> 24;
-            if (txin->features & WALLY_TX_IS_PEGIN)
-                v |= WALLY_TX_PEGIN_FLAG >> 24;
-            hash_u8(&ctx, v);
-        }
+        for (size_t i = 0; i < tx->num_inputs; ++i)
+            hash_u8(&ctx, txin_get_outpoint_flag(tx->inputs + i));
         txio_hash_sha256_ctx(io, &ctx, TXIO_SHA_OUTPOINT_FLAGS);
     }
 }
@@ -440,16 +453,6 @@ static void txio_hash_sha_output_witnesses(cursor_io *io, const struct wally_tx 
     }
 }
 
-static void txio_hash_outpoint_flag(cursor_io *io, const struct wally_tx_input *txin)
-{
-    unsigned char outpoint_flag = 0;
-    if (txin->features & WALLY_TX_IS_ISSUANCE)
-        outpoint_flag |= WALLY_TX_ISSUANCE_FLAG >> 24;
-    if (txin->features & WALLY_TX_IS_PEGIN)
-        outpoint_flag |= WALLY_TX_PEGIN_FLAG >> 24;
-    hash_u8(&io->ctx, outpoint_flag);
-}
-
 static void txio_hash_input_elements(cursor_io *io,
                                      const struct wally_tx *tx, size_t index,
                                      const struct wally_map *scripts,
@@ -514,11 +517,27 @@ static void hash_output(struct sha256_ctx *ctx,
     hash_varbuff(ctx, txout->script, txout->script_len);
 }
 
+static void hash_tx_output(struct sha256_ctx *ctx,
+                           const struct wally_tx_output *txout,
+                           bool is_elements)
+{
+#ifdef BUILD_ELEMENTS
+    if (is_elements) {
+        hash_output_elements(ctx, txout);
+        return;
+    }
+#else
+    (void)is_elements;
+#endif
+    hash_output(ctx, txout);
+}
+
 static void hash_outpoint(struct sha256_ctx *ctx,
-                          const struct wally_tx_input *txin)
+                          const struct wally_tx_input *txin,
+                          uint8_t outpoint_flag)
 {
     hash_bytes(ctx, txin->txhash, sizeof(txin->txhash));
-    hash_le32(ctx, txin->index);
+    hash_le32(ctx, txin->index | ((uint32_t)outpoint_flag << 24));
 }
 
 static void txio_hash_sha_prevouts(cursor_io *io, const struct wally_tx *tx,
@@ -528,7 +547,7 @@ static void txio_hash_sha_prevouts(cursor_io *io, const struct wally_tx *tx,
         struct sha256_ctx ctx;
         sha256_init(&ctx);
         for (size_t i = 0; i < tx->num_inputs; ++i)
-            hash_outpoint(&ctx, tx->inputs + i);
+            hash_outpoint(&ctx, tx->inputs + i, 0);
         txio_hash_sha256_ctx(io, &ctx, key);
     }
 }
@@ -699,6 +718,54 @@ static void txio_hash_tapleaf_hash(cursor_io *io, unsigned char leaf_version,
     }
 }
 
+int wally_tx_get_txid(const struct wally_tx *tx,
+                      unsigned char *bytes_out, size_t len)
+{
+    size_t is_elements = 0;
+    cursor_io io;
+
+    if (!tx_is_fully_valid(tx, WALLY_TX_FLAG_ALLOW_PARTIAL) ||
+        !bytes_out || len != WALLY_TXHASH_LEN)
+        return WALLY_EINVAL;
+
+#ifdef BUILD_ELEMENTS
+    if (wally_tx_is_elements(tx, &is_elements) != WALLY_OK)
+        return WALLY_EINVAL;
+#endif
+
+    /* Init */
+    txio_init(&io, NULL, bytes_out, len);
+    sha256_init(&io.ctx);
+    /* Tx version */
+    hash_le32(&io.ctx, tx->version);
+    if (is_elements)
+        hash_u8(&io.ctx, 0); /* Flag byte: No witness data is hashed */
+    /* Input data.
+     * Note a BTC tx with no inputs is hashed as-is (pre-BIP 144 format).
+     */
+    hash_varint(&io.ctx, tx->num_inputs);
+    for (size_t i = 0; i < tx->num_inputs; ++i) {
+        const struct wally_tx_input *txin = tx->inputs + i;
+
+        hash_outpoint(&io.ctx, txin, txin_get_outpoint_flag(txin));
+        hash_varbuff(&io.ctx, txin->script, txin->script_len);
+        hash_le32(&io.ctx, txin->sequence);
+#ifdef BUILD_ELEMENTS
+        if (txin->features & WALLY_TX_IS_ISSUANCE)
+            hash_asset_issuance(&io.ctx, txin);
+#endif
+    }
+
+    /* Output data */
+    hash_varint(&io.ctx, tx->num_outputs);
+    for (size_t i = 0; i < tx->num_outputs; ++i)
+        hash_tx_output(&io.ctx, tx->outputs + i, is_elements);
+
+    /* Locktime */
+    hash_le32(&io.ctx, tx->locktime);
+    return txio_done(&io, TXIO_SHA256_D);
+}
+
 /* Pre-segwit */
 static int legacy_signature_hash(
     const struct wally_tx *tx, size_t index,
@@ -729,10 +796,7 @@ static int legacy_signature_hash(
     }
 
     /* Init */
-    io.cache = cache;
-    io.cursor = bytes_out;
-    io.max = len;
-    io.hash_failed = false;
+    txio_init(&io, cache, bytes_out, len);
     sha256_init(&io.ctx);
     /* Tx data */
     hash_le32(&io.ctx, tx->version);
@@ -743,7 +807,7 @@ static int legacy_signature_hash(
         if (sh_anyonecanpay && i != index)
             continue; /* sh_anyonecanpay only signs the given index */
 
-        hash_outpoint(&io.ctx, txin);
+        hash_outpoint(&io.ctx, txin, 0);
         if (i == index)
             hash_varbuff(&io.ctx, script, script_len);
         else
@@ -778,14 +842,11 @@ static int legacy_signature_hash(
                     hash_bytes(&io.ctx,
                                EMPTY_PRE_SW_OUTPUT, sizeof(EMPTY_PRE_SW_OUTPUT));
             } else {
+                hash_tx_output(&io.ctx, txout, is_elements);
 #ifdef BUILD_ELEMENTS
-                if (is_elements) {
-                    hash_output_elements(&io.ctx, txout);
-                    if (sighash & WALLY_SIGHASH_RANGEPROOF)
-                        hash_output_witness(&io.ctx, txout, TXIO_UNCACHED_D);
-                } else
+                if (is_elements && (sighash & WALLY_SIGHASH_RANGEPROOF))
+                    hash_output_witness(&io.ctx, txout, TXIO_UNCACHED_D);
 #endif
-                    hash_output(&io.ctx, txout);
             }
         }
     }
@@ -826,10 +887,7 @@ static int bip143_signature_hash(
     }
 
     /* Init */
-    io.cache = cache;
-    io.cursor = bytes_out;
-    io.max = len;
-    io.hash_failed = false;
+    txio_init(&io, cache, bytes_out, len);
     sha256_init(&io.ctx);
     /* Tx data */
     hash_le32(&io.ctx, tx->version);
@@ -850,7 +908,7 @@ static int bip143_signature_hash(
     }
 #endif
     /* Input data */
-    hash_outpoint(&io.ctx, tx->inputs + index);
+    hash_outpoint(&io.ctx, tx->inputs + index, 0);
 #ifdef BUILD_ELEMENTS
     if (is_elements)
         txio_hash_input_elements(&io, tx, index, NULL, NULL, values,
@@ -992,10 +1050,7 @@ static int bip341_signature_hash(
     }
 
     /* Init */
-    io.cache = cache;
-    io.cursor = bytes_out;
-    io.max = len;
-    io.hash_failed = false;
+    txio_init(&io, cache, bytes_out, len);
     txio_bip341_init(&io, genesis_blockhash, genesis_blockhash_len);
     if (!is_elements)
         hash_u8(&io.ctx, 0); /* sighash epoch */
@@ -1043,9 +1098,9 @@ static int bip341_signature_hash(
             const struct wally_tx_input *txin = tx->inputs + index;
 #ifdef BUILD_ELEMENTS
             if (is_elements)
-                txio_hash_outpoint_flag(&io, txin);
+                hash_u8(&io.ctx, txin_get_outpoint_flag(txin));
 #endif
-            hash_outpoint(&io.ctx, txin);
+            hash_outpoint(&io.ctx, txin, 0);
         }
 #ifdef BUILD_ELEMENTS
         if (is_elements)

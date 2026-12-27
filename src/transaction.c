@@ -2245,23 +2245,21 @@ int wally_tx_to_bytes(const struct wally_tx *tx, uint32_t flags,
     return tx_to_bytes(tx, flags, bytes_out, len, written, is_elements);
 }
 
-/* Common implementation for hex conversion and txid calculation */
-static int tx_to_hex_or_txid(const struct wally_tx *tx, uint32_t flags,
-                             char **output,
-                             unsigned char *bytes_out, size_t len,
-                             bool is_elements)
+int wally_tx_to_hex(const struct wally_tx *tx, uint32_t flags,
+                    char **output)
 {
     unsigned char buff[TX_STACK_SIZE], *buff_p = buff;
-    size_t n, written;
+    size_t n, written, is_elements = 0;
     int ret;
 
-    if (output)
-        *output = NULL;
-
-    if ((output && (bytes_out || len)) ||
-        (!output && (!bytes_out || len != WALLY_TXHASH_LEN)))
+    if (!output)
         return WALLY_EINVAL;
+    *output = NULL;
 
+#ifdef BUILD_ELEMENTS
+    if (wally_tx_is_elements(tx, &is_elements) != WALLY_OK)
+        return WALLY_EINVAL;
+#endif
     ret = tx_to_bytes(tx, flags, buff_p, sizeof(buff), &n, is_elements);
     if (ret == WALLY_OK) {
         if (n > sizeof(buff)) {
@@ -2271,43 +2269,13 @@ static int tx_to_hex_or_txid(const struct wally_tx *tx, uint32_t flags,
             if (n != written)
                 ret = WALLY_ERROR; /* Length calculated incorrectly */
         }
-        if (ret == WALLY_OK) {
-            if (output)
-                ret = wally_hex_from_bytes(buff_p, n, output);
-            else
-                ret = wally_sha256d(buff_p, n, bytes_out, len);
-        }
+        if (ret == WALLY_OK)
+            ret = wally_hex_from_bytes(buff_p, n, output);
         wally_clear(buff_p, n);
         if (buff_p != buff)
             wally_free(buff_p);
     }
     return ret;
-}
-
-int wally_tx_to_hex(const struct wally_tx *tx, uint32_t flags,
-                    char **output)
-{
-    size_t is_elements = 0;
-
-#ifdef BUILD_ELEMENTS
-    if (wally_tx_is_elements(tx, &is_elements) != WALLY_OK)
-        return WALLY_EINVAL;
-#endif
-    return tx_to_hex_or_txid(tx, flags, output, NULL, 0, is_elements);
-}
-
-int wally_tx_get_txid(const struct wally_tx *tx, unsigned char *bytes_out, size_t len)
-{
-    uint32_t flags = WALLY_TX_FLAG_ALLOW_PARTIAL;
-    size_t is_elements = 0;
-
-#ifdef BUILD_ELEMENTS
-    if (wally_tx_is_elements(tx, &is_elements) != WALLY_OK)
-        return WALLY_EINVAL;
-#endif
-    if (!is_elements)
-        flags |= WALLY_TX_FLAG_PRE_BIP144;
-    return tx_to_hex_or_txid(tx, flags, NULL, bytes_out, len, is_elements);
 }
 
 static int analyze_tx(const unsigned char *bytes, size_t bytes_len,
