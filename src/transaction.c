@@ -1663,16 +1663,16 @@ int wally_tx_get_witness_count(const struct wally_tx *tx, size_t *written)
         return WALLY_EINVAL;
 
     for (i = 0; i < tx->num_inputs; ++i) {
-        if (tx->inputs[i].witness)
-            *written += 1;
+        if (tx->inputs[i].witness && tx->inputs[i].witness->num_items)
+            *written += 1; /* Non-empty: count it */
 #ifdef BUILD_ELEMENTS
         /* TODO: check the count in the presence of a mix of NULL and non-NULL witnesses */
         if (tx->inputs[i].issuance_amount_rangeproof_len)
             *written += 1;
         if (tx->inputs[i].inflation_keys_rangeproof_len)
             *written += 1;
-        if (tx->inputs[i].pegin_witness)
-            *written += 1;
+        if (tx->inputs[i].pegin_witness && tx->inputs[i].pegin_witness->num_items)
+            *written += 1; /* Non-empty: count it */
 #endif
     }
 
