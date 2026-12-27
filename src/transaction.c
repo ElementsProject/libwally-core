@@ -2458,17 +2458,22 @@ static int analyze_tx(const unsigned char *bytes, size_t bytes_len,
     p += sizeof(uint32_t);
 
     if (*expect_witnesses && is_elements) {
+        bool have_witness = false;
         for (i = 0; i < *num_inputs; ++i) {
             ensure_varbuff(&v); /* issuance amount rangeproof */
+            have_witness |= v != 0;
             p += v;
             ensure_varbuff(&v); /* inflation keys rangeproof */
+            have_witness |= v != 0;
             p += v;
             ensure_varint(&num_witnesses); /* scriptWitness */
+            have_witness |= num_witnesses != 0;
             for (j = 0; j < num_witnesses; ++j) {
                 ensure_varbuff(&v);
                 p += v;
             }
             ensure_varint(&num_witnesses); /* peginWitness */
+            have_witness |= num_witnesses != 0;
             for (j = 0; j < num_witnesses; ++j) {
                 ensure_varbuff(&v);
                 p += v;
@@ -2477,10 +2482,14 @@ static int analyze_tx(const unsigned char *bytes, size_t bytes_len,
 
         for (i = 0; i < *num_outputs; ++i) {
             ensure_varbuff(&v); /* surjection proof */
+            have_witness |= v != 0;
             p += v;
             ensure_varbuff(&v); /* range proof */
+            have_witness |= v != 0;
             p += v;
         }
+        if (!have_witness)
+            return WALLY_EINVAL; /* Elements: "Superfluous witness record" */
     }
     if (p != end && (flags & WALLY_TX_FLAG_COMPLETE))
         return WALLY_EINVAL; /* Trailing data after the tx */
