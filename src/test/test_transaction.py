@@ -1440,6 +1440,62 @@ class TransactionTests(unittest.TestCase):
                     self.assertEqual((WALLY_OK, tx_hex), wally_tx_to_hex(tx, USE_WITNESS))
                     self.assertEqual(WALLY_OK, wally_tx_free(tx))
 
+    def test_elements_null_outpoint_index(self):
+        """Tests for Elements inputs with an outpoint index of 0xffffffff"""
+        if not wally_is_elements_build()[1]:
+            self.skipTest('Elements support not enabled')
+
+        flags = USE_ELEMENTS | USE_WITNESS
+        IS_ISSUANCE, IS_PEGIN, IS_COINBASE = 0x2, 0x4, 0x8
+        script, script_len = make_cbuffer('51')
+        asset, asset_len = make_cbuffer('01' + '22' * 32)
+        value, value_len = make_cbuffer('010000000000000001')
+
+        # An index of 0xffffffff is never interpreted as holding issuance or
+        # peg-in flags, whether or not the txhash is all zeros (a coinbase)
+        for txhash_hex, expected_features in [('11' * 32, 0), ('00' * 32, IS_COINBASE)]:
+            tx_hex = self.elements_tx_hex(txhash=txhash_hex, index='ffffffff')
+            # Parsed
+            tx = pointer(wally_tx())
+            self.assertEqual(WALLY_OK, wally_tx_from_hex(utf8(tx_hex), flags, tx))
+            # Built
+            built = pointer(wally_tx())
+            self.assertEqual(WALLY_OK, wally_tx_init_alloc(2, 0, 1, 1, built))
+            txhash, txhash_len = make_cbuffer(txhash_hex)
+            self.assertEqual(WALLY_OK, wally_tx_add_elements_raw_input(
+                built, txhash, txhash_len, 0xffffffff, 0xffffffff, None, 0, None,
+                None, 0, None, 0, None, 0, None, 0, None, 0, None, 0, None, 0))
+            self.assertEqual(WALLY_OK, wally_tx_add_elements_raw_output(
+                built, script, script_len, asset, asset_len, value, value_len,
+                None, 0, None, 0, None, 0, 0))
+            # Initialized
+            txin = pointer(wally_tx_input())
+            self.assertEqual(WALLY_OK, wally_tx_elements_input_init_alloc(
+                txhash, txhash_len, 0xffffffff, 0xffffffff, None, 0, None,
+                None, 0, None, 0, None, 0, None, 0, None, 0, None, 0, None, txin))
+
+            for t in (tx, built):
+                self.assertEqual((WALLY_OK, tx_hex), wally_tx_to_hex(t, USE_WITNESS))
+                self.assertEqual(WALLY_OK, wally_tx_get_txid(t, *make_cbuffer('00' * 32)))
+            for i in (tx.contents.inputs[0], built.contents.inputs[0], txin.contents):
+                self.assertEqual(0xffffffff, i.index)
+                self.assertEqual(expected_features,
+                                 i.features & (IS_ISSUANCE | IS_PEGIN | IS_COINBASE))
+            self.assertEqual(WALLY_OK, wally_tx_free(tx))
+            self.assertEqual(WALLY_OK, wally_tx_free(built))
+            self.assertEqual(WALLY_OK, wally_tx_input_free(txin))
+
+        # Other indices with the top bits set do hold flags
+        issuance = '00' * 32 + '33' * 32 + '010000000000000001' + '00'
+        tx_hex = self.elements_tx_hex(index='feffffff', issuance=issuance)
+        tx = pointer(wally_tx())
+        self.assertEqual(WALLY_OK, wally_tx_from_hex(utf8(tx_hex), flags, tx))
+        self.assertEqual(0x3ffffffe, tx.contents.inputs[0].index)
+        self.assertEqual(IS_ISSUANCE | IS_PEGIN,
+                         tx.contents.inputs[0].features & (IS_ISSUANCE | IS_PEGIN | IS_COINBASE))
+        self.assertEqual((WALLY_OK, tx_hex), wally_tx_to_hex(tx, USE_WITNESS))
+        self.assertEqual(WALLY_OK, wally_tx_free(tx))
+
     def test_elements_superfluous_issuance(self):
         """Tests for Elements inputs with the issuance flag but no amounts"""
         if not wally_is_elements_build()[1]:
