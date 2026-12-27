@@ -348,11 +348,6 @@ static void hash_asset_issuance(struct sha256_ctx *ctx,
 static void hash_issuance_rangeproofs(struct sha256_ctx *ctx,
                                       const struct wally_tx_input *txin)
 {
-    if (!(txin->features & WALLY_TX_IS_ISSUANCE)) {
-        hash_u8(ctx, 0);
-        hash_u8(ctx, 0);
-        return;
-    }
     hash_varbuff(ctx, txin->issuance_amount_rangeproof, txin->issuance_amount_rangeproof_len);
     hash_varbuff(ctx, txin->inflation_keys_rangeproof, txin->inflation_keys_rangeproof_len);
 }
