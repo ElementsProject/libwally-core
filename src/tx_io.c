@@ -367,9 +367,9 @@ static void txio_hash_sha_outpoint_flags(cursor_io *io, const struct wally_tx *t
             const struct wally_tx_input *txin = tx->inputs + i;
             uint8_t v = 0;
             if (txin->features & WALLY_TX_IS_ISSUANCE)
-                v = WALLY_TX_ISSUANCE_FLAG >> 24;
-            else if (txin->features & WALLY_TX_IS_PEGIN)
-                v = WALLY_TX_PEGIN_FLAG >> 24;
+                v |= WALLY_TX_ISSUANCE_FLAG >> 24;
+            if (txin->features & WALLY_TX_IS_PEGIN)
+                v |= WALLY_TX_PEGIN_FLAG >> 24;
             hash_u8(&ctx, v);
         }
         txio_hash_sha256_ctx(io, &ctx, TXIO_SHA_OUTPOINT_FLAGS);
