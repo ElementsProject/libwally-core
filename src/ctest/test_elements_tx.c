@@ -273,10 +273,11 @@ static bool tx_pegin_issuance(const char *tx_hex, const char *txid_hex,
         return false;
     wally_free_string(new_hex);
 
-    /* Re-create the input from its fields with both flags set in the index,
-     * replace the original with it, and verify the tx is unchanged */
+    /* Re-create the input from its fields, replace the original with it,
+     * and verify the tx is unchanged. Note the issuance flag is optional
+     * and inferred from from the issuance amount */
     ret = wally_tx_add_elements_raw_input(tx, txin->txhash, WALLY_TXHASH_LEN,
-                                          txin->index | WALLY_TX_PEGIN_FLAG | WALLY_TX_ISSUANCE_FLAG,
+                                          txin->index | WALLY_TX_PEGIN_FLAG,
                                           txin->sequence,
                                           txin->script, txin->script_len,
                                           txin->witness,

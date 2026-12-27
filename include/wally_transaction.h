@@ -1190,6 +1190,12 @@ WALLY_CORE_API int wally_tx_elements_output_init_alloc(
  * :param inflation_keys_rangeproof_len: Size of ``inflation_keys_rangeproof`` in bytes.
  * :param pegin_witness: The pegin witness stack for the input, or NULL if no witness is present.
  * :param flags: Flags controlling input creation. Must be 0.
+ *
+ * .. note:: The input is marked as an issuance if ``issuance_amount`` and/or
+ *|    ``inflation_keys`` are given: `WALLY_TX_ISSUANCE_FLAG` does not need to
+ *|    be set in ``utxo_index``. To create a peg-in input, `WALLY_TX_PEGIN_FLAG`
+ *|    must be set in ``utxo_index``; passing ``pegin_witness`` alone does not
+ *|    mark the input as a peg-in.
  */
 WALLY_CORE_API int wally_tx_add_elements_raw_input(
     struct wally_tx *tx,
@@ -1242,6 +1248,12 @@ WALLY_CORE_API int wally_tx_add_elements_raw_input(
  * :param inflation_keys_rangeproof_len: Size of ``inflation_keys_rangeproof`` in bytes.
  * :param pegin_witness: The pegin witness stack for the input, or NULL if no witness is present.
  * :param flags: Flags controlling input creation. Must be 0.
+ *
+ * .. note:: The input is marked as an issuance if ``issuance_amount`` and/or
+ *|    ``inflation_keys`` are given: `WALLY_TX_ISSUANCE_FLAG` does not need to
+ *|    be set in ``utxo_index``. To create a peg-in input, `WALLY_TX_PEGIN_FLAG`
+ *|    must be set in ``utxo_index``; passing ``pegin_witness`` alone does not
+ *|    mark the input as a peg-in.
  */
 WALLY_CORE_API int wally_tx_add_elements_raw_input_at(
     struct wally_tx *tx,
