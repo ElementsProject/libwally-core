@@ -45,11 +45,18 @@ static void assert_tx_assumptions(void)
 }
 /* LCOV_EXCL_STOP */
 
+static bool is_null_witness_stack(const struct wally_tx_witness_stack *stack)
+{
+    return !stack || !stack->num_items; /* Missing or empty */
+}
+
 static bool is_valid_witness_stack(const struct wally_tx_witness_stack *stack)
 {
-    return stack &&
-           BYTES_VALID(stack->items, stack->items_allocation_len) &&
-           (stack->items != NULL || stack->num_items == 0);
+    if (is_null_witness_stack(stack)) {
+        /* Allow allocated-but-empty stacks */
+        return stack && BYTES_VALID(stack->items, stack->items_allocation_len);
+    }
+    return stack->items && stack->items_allocation_len;
 }
 
 static bool is_valid_tx_ptr(const struct wally_tx *tx)
@@ -1663,8 +1670,26 @@ int wally_tx_remove_output(struct wally_tx *tx, size_t index)
     return WALLY_OK;
 }
 
+static bool txin_has_witness_data(const struct wally_tx_input *input,
+                                  bool is_elements)
+{
+    if (!is_null_witness_stack(input->witness))
+        return true;
+#ifdef BUILD_ELEMENTS
+    if (is_elements &&
+        (input->issuance_amount_rangeproof_len ||
+         input->inflation_keys_rangeproof_len ||
+         !is_null_witness_stack(input->pegin_witness)))
+        return true;
+#else
+    (void)is_elements;
+#endif
+    return false;
+}
+
 int wally_tx_get_witness_count(const struct wally_tx *tx, size_t *written)
 {
+    bool is_elements = false;
     size_t i;
 
     if (written)
@@ -1673,26 +1698,18 @@ int wally_tx_get_witness_count(const struct wally_tx *tx, size_t *written)
     if (!is_valid_tx_ptr(tx) || !written)
         return WALLY_EINVAL;
 
-    for (i = 0; i < tx->num_inputs; ++i) {
-        if (tx->inputs[i].witness && tx->inputs[i].witness->num_items)
-            *written += 1; /* Non-empty: count it */
 #ifdef BUILD_ELEMENTS
-        /* TODO: check the count in the presence of a mix of NULL and non-NULL witnesses */
-        if (tx->inputs[i].issuance_amount_rangeproof_len)
-            *written += 1;
-        if (tx->inputs[i].inflation_keys_rangeproof_len)
-            *written += 1;
-        if (tx->inputs[i].pegin_witness && tx->inputs[i].pegin_witness->num_items)
-            *written += 1; /* Non-empty: count it */
+    is_elements = is_valid_elements_tx(tx);
 #endif
+
+    for (i = 0; i < tx->num_inputs; ++i) {
+        if (txin_has_witness_data(tx->inputs + i, is_elements))
+            *written += 1;
     }
 
 #ifdef BUILD_ELEMENTS
-    /* TODO: check the count in the presence of a mix of NULL and non-NULL witnesses */
-    for (i = 0; i < tx->num_outputs; ++i) {
-        if (tx->outputs[i].surjectionproof_len)
-            *written += 1;
-        if (tx->outputs[i].rangeproof_len)
+    for (i = 0; is_elements && i < tx->num_outputs; ++i) {
+        if (tx->outputs[i].surjectionproof_len || tx->outputs[i].rangeproof_len)
             *written += 1;
     }
 #endif
