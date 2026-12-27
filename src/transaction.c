@@ -92,6 +92,12 @@ static bool is_coinbase_bytes(const unsigned char *bytes, size_t bytes_len, uint
     return index == 0xffffffff && mem_is_zero(bytes, bytes_len);
 }
 
+/* Whether an Elements outpoint index can hold issuance/peg-in flags */
+static bool index_has_elements_flags(uint32_t index, bool is_elements)
+{
+    return is_elements && index != 0xffffffff;
+}
+
 static bool is_coinbase_input(const struct wally_tx_input *input)
 {
     return input && is_coinbase_bytes(input->txhash, sizeof(input->txhash), input->index);
@@ -646,12 +652,16 @@ static int tx_elements_input_init(
         output->features = old_features;
     } else {
         const bool is_coinbase = is_coinbase_bytes(txhash, WALLY_TXHASH_LEN, utxo_index);
+        const bool has_flags = index_has_elements_flags(utxo_index, is_elements);
         memcpy(output->txhash, txhash, WALLY_TXHASH_LEN);
-        if (is_elements && !is_coinbase)
+        if (has_flags)
             output->index = utxo_index & WALLY_TX_INDEX_MASK;
-        else
+        else {
             output->index = utxo_index;
-        if (is_elements && !is_coinbase && (utxo_index & WALLY_TX_PEGIN_FLAG))
+            /* Inputs without index flags cannot be serialized as issuances */
+            output->features &= ~WALLY_TX_IS_ISSUANCE;
+        }
+        if (has_flags && (utxo_index & WALLY_TX_PEGIN_FLAG))
             output->features |= WALLY_TX_IS_PEGIN;
         if (is_coinbase)
             output->features |= WALLY_TX_IS_COINBASE;
@@ -1337,13 +1347,14 @@ static int tx_add_elements_raw_input_at(
         return WALLY_EINVAL;
 
     is_coinbase = is_coinbase_bytes(txhash, txhash_len, utxo_index);
-    if (is_elements && !is_coinbase)
+    if (index_has_elements_flags(utxo_index, is_elements))
         input.index = utxo_index & WALLY_TX_INDEX_MASK;
     else
         input.index = utxo_index;
     if (is_coinbase)
         input.features |= WALLY_TX_IS_COINBASE;
-    else if (is_elements) {
+
+    if (index_has_elements_flags(utxo_index, is_elements)) {
         if ((utxo_index & WALLY_TX_ISSUANCE_FLAG) ||
             issuance_amount || inflation_keys)
             input.features |= WALLY_TX_IS_ISSUANCE; /* Inferred if not flagged */
@@ -2412,8 +2423,8 @@ static int analyze_tx(const unsigned char *bytes, size_t bytes_len,
         uint32_t utxo_index;
         ensure_n(WALLY_TXHASH_LEN + sizeof(uint32_t));
         uint32_from_le_bytes(p + WALLY_TXHASH_LEN, &utxo_index);
-        if (is_elements && (utxo_index & WALLY_TX_ISSUANCE_FLAG) &&
-            !is_coinbase_bytes(p, WALLY_TXHASH_LEN, utxo_index))
+        if (index_has_elements_flags(utxo_index, is_elements) &&
+            (utxo_index & WALLY_TX_ISSUANCE_FLAG))
             expect_issuance = true;
         p += WALLY_TXHASH_LEN + sizeof(uint32_t);
         ensure_varbuff(&v);
@@ -2581,7 +2592,7 @@ static int tx_from_bytes(const unsigned char *bytes, size_t bytes_len,
         script = p;
         p += script_len;
         p += uint32_from_le_bytes(p, &sequence);
-        if (is_elements && !!(index & WALLY_TX_ISSUANCE_FLAG) && !is_coinbase_bytes(txhash, WALLY_TXHASH_LEN, index)) {
+        if (index_has_elements_flags(index, is_elements) && (index & WALLY_TX_ISSUANCE_FLAG)) {
             nonce = p;
             p += SHA256_LEN;
             entropy = p;
