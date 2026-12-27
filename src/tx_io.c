@@ -718,7 +718,7 @@ static int legacy_signature_hash(
 #endif
 
     /* Note that script can be empty, so we don't check it here */
-    if (!tx || !values || BYTES_INVALID(script, script_len) ||
+    if (!values || BYTES_INVALID(script, script_len) ||
         !bytes_out || len != SHA256_LEN)
         return WALLY_EINVAL;
 
@@ -814,7 +814,7 @@ static int bip143_signature_hash(
     cursor_io io;
 
     /* Note that scriptcode can be empty, so we don't check it here */
-    if (!tx || index >= tx->num_inputs || !values ||
+    if (index >= tx->num_inputs || !values ||
         BYTES_INVALID(scriptcode, scriptcode_len) || sighash & 0xffffff00)
         return WALLY_EINVAL;
 
@@ -1100,7 +1100,8 @@ int wally_tx_get_input_signature_hash(
     size_t is_elements = 0;
     uint32_t sighash_type = flags & WALLY_SIGTYPE_MASK;
 
-    if (!tx || !tx->num_inputs || !tx->num_outputs || !values ||
+    /* Note txs without both inputs and outputs are invalid for signing */
+    if (!tx_is_fully_valid(tx, 0) || !values ||
         BYTES_INVALID(script, script_len) || key_version > 1 ||
         codesep_position != WALLY_NO_CODESEPARATOR || /* TODO: Add support */
         BYTES_INVALID(annex, annex_len) ||
@@ -1114,9 +1115,6 @@ int wally_tx_get_input_signature_hash(
 #ifdef BUILD_ELEMENTS
     if (wally_tx_is_elements(tx, &is_elements) != WALLY_OK)
         return WALLY_EINVAL;
-    for (size_t i = 0; is_elements && i < tx->num_inputs; ++i)
-        if (!txin_issuance_is_valid(tx->inputs + i))
-            return WALLY_EINVAL;
 #else
     (void)is_elements;
 #endif
