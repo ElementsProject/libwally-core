@@ -51,7 +51,7 @@ static bool is_valid_witness_stack(const struct wally_tx_witness_stack *stack)
            (stack->items != NULL || stack->num_items == 0);
 }
 
-static bool is_valid_tx(const struct wally_tx *tx)
+static bool is_valid_tx_ptr(const struct wally_tx *tx)
 {
     /* Note: The last two conditions are redundant, but having them here
      *       ensures accurate static analysis from tools like clang.
@@ -431,6 +431,14 @@ static int tx_elements_input_issuance_proof_init(
 /* Returns true for NULL, explicit and confidential commitments */
 #define ct_len_is_valid(bytes, siz, len_fn) \
     (BYTES_VALID(bytes, siz) && (!siz || (len_fn(bytes) == siz && siz != 1)))
+
+static bool txin_issuance_is_valid(const struct wally_tx_input *input)
+{
+    if ((input->features & WALLY_TX_IS_ISSUANCE) &&
+        !input->issuance_amount_len && !input->inflation_keys_len)
+        return false;
+    return true;
+}
 #endif /* BUILD_ELEMENTS */
 
 static int tx_elements_input_issuance_init(
@@ -1232,7 +1240,7 @@ int wally_tx_add_input_at(struct wally_tx *tx, uint32_t index,
     struct wally_tx_input tmp;
     int ret;
 
-    if (!is_valid_tx(tx) || index > tx->num_inputs || !is_valid_tx_input(input))
+    if (!is_valid_tx_ptr(tx) || index > tx->num_inputs || !is_valid_tx_input(input))
         return WALLY_EINVAL;
 
 #ifdef BUILD_ELEMENTS
@@ -1442,7 +1450,7 @@ int wally_tx_remove_input(struct wally_tx *tx, size_t index)
 {
     struct wally_tx_input *input;
 
-    if (!is_valid_tx(tx) || index >= tx->num_inputs)
+    if (!is_valid_tx_ptr(tx) || index >= tx->num_inputs)
         return WALLY_EINVAL;
 
     input = tx->inputs + index;
@@ -1464,7 +1472,7 @@ int wally_tx_add_output_at(struct wally_tx *tx, uint32_t index,
     int ret;
     const bool is_elements = output && (output->features & WALLY_TX_IS_ELEMENTS);
 
-    if (!is_valid_tx(tx) || index > tx->num_outputs)
+    if (!is_valid_tx_ptr(tx) || index > tx->num_outputs)
         return WALLY_EINVAL;
 
     if (!is_elements) {
@@ -1628,7 +1636,7 @@ int wally_tx_remove_output(struct wally_tx *tx, size_t index)
 {
     struct wally_tx_output *output;
 
-    if (!is_valid_tx(tx) || index >= tx->num_outputs)
+    if (!is_valid_tx_ptr(tx) || index >= tx->num_outputs)
         return WALLY_EINVAL;
 
     output = tx->outputs + index;
@@ -1649,7 +1657,7 @@ int wally_tx_get_witness_count(const struct wally_tx *tx, size_t *written)
     if (written)
         *written = 0;
 
-    if (!is_valid_tx(tx) || !written)
+    if (!is_valid_tx_ptr(tx) || !written)
         return WALLY_EINVAL;
 
     for (i = 0; i < tx->num_inputs; ++i) {
@@ -1679,70 +1687,38 @@ int wally_tx_get_witness_count(const struct wally_tx *tx, size_t *written)
     return WALLY_OK;
 }
 
+/* Note: The caller must have validated the tx with tx_is_fully_valid() */
 static size_t txout_get_serialized_len(const struct wally_tx_output *output,
-                                       bool is_elements, size_t *witness_size_out)
+                                       bool is_elements)
 {
-    size_t n;
-    const bool output_is_elements = output->features & WALLY_TX_IS_ELEMENTS;
-
-    if (witness_size_out)
-        *witness_size_out = 0;
-    if (is_elements != output_is_elements)
-        return 0;
-    if (!is_elements)
-        n = sizeof(output->satoshi);
-    else {
-#ifndef BUILD_ELEMENTS
-        return 0;
-#else
-        if (!ct_len_is_valid(output->asset, output->asset_len,
-                             confidential_asset_length_from_bytes) ||
-            !ct_len_is_valid(output->value, output->value_len,
-                             confidential_value_length_from_bytes) ||
-            !ct_len_is_valid(output->nonce, output->nonce_len,
-                             confidential_nonce_length_from_bytes))
-            return 0;
+    size_t n = sizeof(output->satoshi);
+#ifdef BUILD_ELEMENTS
+    if (is_elements) {
         /* A NULL commitment is serialized as a single zero byte */
         n = (output->asset_len ? output->asset_len : 1) +
             (output->value_len ? output->value_len : 1) +
             (output->nonce_len ? output->nonce_len : 1);
-        if (witness_size_out) {
-            *witness_size_out = varbuff_get_length(output->rangeproof_len) +
-                                varbuff_get_length(output->surjectionproof_len);
-        }
-#endif /* BUILD_ELEMENTS */
     }
+#else
+    (void)is_elements;
+#endif /* BUILD_ELEMENTS */
     return n + varbuff_get_length(output->script_len);
 }
 
-static int get_txin_issuance_size(const struct wally_tx_input *input,
-                                  size_t *issuance_size, size_t *issuance_rp_size)
+/* Note: The caller must have validated the tx with tx_is_fully_valid() */
+static size_t get_txin_issuance_size(const struct wally_tx_input *input)
 {
-    *issuance_size = 0;
-    if (issuance_rp_size)
-        *issuance_rp_size = 0;
 #ifdef BUILD_ELEMENTS
     if (input->features & WALLY_TX_IS_ISSUANCE) {
-        if (!txin_issuance_is_valid(input))
-            return WALLY_EINVAL; /* "Superfluous issuance record" */
-        if (!ct_len_is_valid(input->issuance_amount, input->issuance_amount_len,
-                             confidential_value_length_from_bytes) ||
-            !ct_len_is_valid(input->inflation_keys, input->inflation_keys_len,
-                             confidential_value_length_from_bytes))
-            return WALLY_EINVAL;
         /* A NULL commitment is serialized as a single zero byte */
-        *issuance_size = (input->issuance_amount_len ? input->issuance_amount_len : 1) +
-                         (input->inflation_keys_len ? input->inflation_keys_len : 1) +
-                         sizeof(input->blinding_nonce) + sizeof(input->entropy);
-        if (issuance_rp_size) {
-            *issuance_rp_size = input->issuance_amount_rangeproof_len +
-                input->inflation_keys_rangeproof_len;
-        }
+        return (input->issuance_amount_len ? input->issuance_amount_len : 1) +
+               (input->inflation_keys_len ? input->inflation_keys_len : 1) +
+               sizeof(input->blinding_nonce) + sizeof(input->entropy);
     }
 #else
     (void)input;
 #endif
-    return WALLY_OK;
+    return 0;
 }
 
 static bool has_valid_btc_amounts(const struct wally_tx *tx)
@@ -1751,17 +1727,72 @@ static bool has_valid_btc_amounts(const struct wally_tx *tx)
     return wally_tx_get_total_output_satoshi(tx, &total_satoshi) == WALLY_OK;
 }
 
+/* Note takes flags but doesn't validate them */
+bool tx_is_fully_valid(const struct wally_tx *tx, uint32_t flags)
+{
+    bool is_elements = false;
+
+    if (!is_valid_tx_ptr(tx))
+        return false; /* inconsistent tx or inputs/outputs */
+
+    if ((!tx->num_inputs || !tx->num_outputs) &&
+        !(flags & WALLY_TX_FLAG_ALLOW_PARTIAL))
+        return false; /* Only valid if ALLOW_PARTIAL given */
+
+    /* Note that as elsewhere, a tx is only an Elements tx if all of its
+     * inputs and outputs are valid Elements inputs/outputs */
+#ifdef BUILD_ELEMENTS
+    is_elements = is_valid_elements_tx(tx);
+#endif
+
+    if (!is_elements && !has_valid_btc_amounts(tx))
+        return false; /* Amounts out of ramnge */
+
+    for (size_t i = 0; i < tx->num_inputs; ++i) {
+        const struct wally_tx_input *txin = tx->inputs + i;
+
+        if (!(txin->features & WALLY_TX_IS_ISSUANCE))
+            continue;
+        if (!is_elements)
+            return false; /* Only Elements txs can have issuances */
+#ifdef BUILD_ELEMENTS
+        if (!txin_issuance_is_valid(txin))
+            return false;
+        if (!ct_len_is_valid(txin->issuance_amount, txin->issuance_amount_len,
+                             confidential_value_length_from_bytes) ||
+            !ct_len_is_valid(txin->inflation_keys, txin->inflation_keys_len,
+                             confidential_value_length_from_bytes))
+            return false;
+#endif /* BUILD_ELEMENTS */
+    }
+
+    for (size_t i = 0; i < tx->num_outputs; ++i) {
+        const struct wally_tx_output *txout = tx->outputs + i;
+
+        if (!!(txout->features & WALLY_TX_IS_ELEMENTS) != is_elements)
+            return false; /* Must be same type as inputs */
+#ifdef BUILD_ELEMENTS
+        if (is_elements) {
+            if (!ct_len_is_valid(txout->asset, txout->asset_len,
+                                 confidential_asset_length_from_bytes) ||
+                !ct_len_is_valid(txout->value, txout->value_len,
+                                 confidential_value_length_from_bytes) ||
+                !ct_len_is_valid(txout->nonce, txout->nonce_len,
+                                 confidential_nonce_length_from_bytes))
+                return false;
+        }
+#endif /* BUILD_ELEMENTS */
+    }
+    return true;
+}
+
 static bool tx_check_args(const struct wally_tx *tx,
                           uint32_t *flags, bool is_elements)
 {
-    if (!is_valid_tx(tx) || ((*flags) & ~WALLY_TX_ALL_FLAGS))
+    /* Note 0-input/output txs can be only be written if 'flags'
+     * contains WALLY_TX_FLAG_ALLOW_PARTIAL */
+    if (((*flags) & ~WALLY_TX_ALL_FLAGS) || !tx_is_fully_valid(tx, *flags))
         return false;
-
-    if (!((*flags) & WALLY_TX_FLAG_ALLOW_PARTIAL)) {
-        /* 0-input/output txs can be only be written with this flag */
-        if (!tx->num_inputs || !tx->num_outputs)
-            return false;
-    }
 
     if (is_elements) {
         /* No pre-BIP 144 serialization for elements */
@@ -1775,14 +1806,12 @@ static bool tx_check_args(const struct wally_tx *tx,
             return false;
         *flags &= ~WALLY_TX_FLAG_USE_WITNESS;
     }
-
-    if (!is_elements && !has_valid_btc_amounts(tx))
-        return false;
     return true;
 }
 
 /* We compute the size of the witness separately so we can compute vsize
  * without iterating the transaction twice with different flags.
+ * Note: The caller must have validated the tx with tx_is_fully_valid().
  */
 static int tx_get_lengths(const struct wally_tx *tx,
                           uint32_t flags,
@@ -1794,9 +1823,6 @@ static int tx_get_lengths(const struct wally_tx *tx,
     *base_size = 0;
     *witness_size = 0;
     *witness_count = 0;
-
-    if (!is_valid_tx(tx) || (flags & ~WALLY_TX_ALL_FLAGS))
-        return WALLY_EINVAL;
 
     if ((flags & WALLY_TX_FLAG_USE_WITNESS) &&
          wally_tx_get_witness_count(tx, witness_count) != WALLY_OK)
@@ -1813,24 +1839,16 @@ static int tx_get_lengths(const struct wally_tx *tx,
         n += sizeof(uint8_t); /* witness flag */
     for (i = 0; i < tx->num_inputs; ++i) {
         const struct wally_tx_input *input = tx->inputs + i;
-        size_t issuance_size = 0;
 
         n += sizeof(input->txhash) +
              sizeof(input->index) +
              sizeof(input->sequence);
-
-        if (get_txin_issuance_size(input, &issuance_size, NULL) != WALLY_OK)
-            return WALLY_EINVAL;
-        n += issuance_size;
+        n += get_txin_issuance_size(input);
         n += varbuff_get_length(input->script_len);
     }
 
     for (i = 0; i < tx->num_outputs; ++i) {
-        const struct wally_tx_output *output = tx->outputs + i;
-        size_t txout_len = txout_get_serialized_len(output, is_elements, NULL);
-        if (!txout_len)
-            return WALLY_EINVAL; /* Error getting txout length */
-        n += txout_len;
+        n += txout_get_serialized_len(tx->outputs + i, is_elements);
     }
 
     *base_size = n;
@@ -1936,7 +1954,7 @@ int wally_tx_get_weight(const struct wally_tx *tx, size_t *written)
         return WALLY_EINVAL;
 #endif
 
-    if (!written || (!is_elements && !has_valid_btc_amounts(tx)) ||
+    if (!written || !tx_is_fully_valid(tx, WALLY_TX_FLAG_ALLOW_PARTIAL) ||
         tx_get_lengths(tx, WALLY_TX_FLAG_USE_WITNESS, &base_size,
                        &witness_size, &witness_count, is_elements != 0) != WALLY_OK)
         return WALLY_EINVAL;
@@ -2132,8 +2150,6 @@ static int tx_to_bytes(const struct wally_tx *tx,
         p += varbuff_to_bytes(input->script, input->script_len, p);
         p += uint32_to_le_bytes(input->sequence, p);
         if (input->features & WALLY_TX_IS_ISSUANCE) {
-            if (!is_elements)
-                return WALLY_EINVAL;
 #ifdef BUILD_ELEMENTS
             memcpy(p, input->blinding_nonce, SHA256_LEN);
             p += SHA256_LEN;
@@ -2150,8 +2166,6 @@ static int tx_to_bytes(const struct wally_tx *tx,
     for (i = 0; i < tx->num_outputs; ++i) {
         const struct wally_tx_output *output = tx->outputs + i;
         if (output->features & WALLY_TX_IS_ELEMENTS) {
-            if (!is_elements)
-                return WALLY_EINVAL;
 #ifdef BUILD_ELEMENTS
             p += confidential_value_to_bytes(output->asset, output->asset_len, p);
             p += confidential_value_to_bytes(output->value, output->value_len, p);
@@ -2989,7 +3003,7 @@ int wally_tx_get_total_output_satoshi(const struct wally_tx *tx, uint64_t *value
     if (value_out)
         *value_out = 0;
 
-    if (!is_valid_tx(tx) || !value_out)
+    if (!is_valid_tx_ptr(tx) || !value_out)
         return WALLY_EINVAL;
 
     for (i = 0; i < tx->num_outputs; ++i) {
@@ -3009,7 +3023,7 @@ int wally_tx_get_total_output_satoshi(const struct wally_tx *tx, uint64_t *value
 
 static struct wally_tx_input *tx_get_input(const struct wally_tx *tx, size_t index)
 {
-    return is_valid_tx(tx) && index < tx->num_inputs ? &tx->inputs[index] : NULL;
+    return is_valid_tx_ptr(tx) && index < tx->num_inputs ? &tx->inputs[index] : NULL;
 }
 
 /* Getters for wally_tx_input/wally_tx_output/wally_tx values */
@@ -3281,7 +3295,7 @@ SET_TX_B_ELEMENTS(tx_output, rangeproof, siz)
 
 static struct wally_tx_output *tx_get_output(const struct wally_tx *tx, size_t index)
 {
-    return is_valid_tx(tx) && index < tx->num_outputs ? &tx->outputs[index] : NULL;
+    return is_valid_tx_ptr(tx) && index < tx->num_outputs ? &tx->outputs[index] : NULL;
 }
 
 #define TX_GET_B(typ, name) \
@@ -3472,7 +3486,7 @@ int wally_tx_clone_alloc(const struct wally_tx *tx, uint32_t flags, struct wally
 
     OUTPUT_CHECK;
 
-    if (!is_valid_tx(tx) || flags & ~WALLY_TX_CLONE_FLAG_NON_FINAL)
+    if (!is_valid_tx_ptr(tx) || flags & ~WALLY_TX_CLONE_FLAG_NON_FINAL)
         return WALLY_EINVAL;
 
     ret = wally_tx_init_alloc(tx->version, tx->locktime, tx->num_inputs, tx->num_outputs, output);

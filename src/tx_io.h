@@ -38,14 +38,10 @@ int bip341_tapleaf_hash(unsigned char leaf_version,
                         const unsigned char *script, size_t script_len,
                         bool is_elements, unsigned char *bytes_out, size_t len) WARN_UNUSED_RESULT;
 
-#ifdef BUILD_ELEMENTS
-static inline bool txin_issuance_is_valid(const struct wally_tx_input *input)
-{
-    if ((input->features & WALLY_TX_IS_ISSUANCE) &&
-        !input->issuance_amount_len && !input->inflation_keys_len)
-        return false;
-    return true;
-}
-#endif
+/* Returns true if a tx passes all validation checks required to serialize,
+ * weigh, sign or compute its txid. Pass WALLY_TX_FLAG_ALLOW_PARTIAL in
+ * 'flags' to allow txs with no inputs and/or outputs. Defined in transaction.c.
+ */
+bool tx_is_fully_valid(const struct wally_tx *tx, uint32_t flags) WARN_UNUSED_RESULT;
 
 #endif /* LIBWALLY_CORE_TX_IO_H */
