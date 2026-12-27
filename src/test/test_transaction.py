@@ -1242,6 +1242,78 @@ class TransactionTests(unittest.TestCase):
         self.assertEqual(WALLY_OK, wally_tx_witness_stack_free(pegin_witness))
         self.assertEqual(WALLY_OK, wally_tx_witness_stack_free(empty_witness))
 
+    def test_empty_witness_stack(self):
+        """Tests that empty witness stacks are not treated as witnesses"""
+        USE_WITNESS = 0x1
+        txhash, txhash_len = make_cbuffer('11' * 32)
+        script, script_len = make_cbuffer('51')
+        asset, asset_len = make_cbuffer('01' + '22' * 32)
+        value, value_len = make_cbuffer('010000000000000001')
+        item, item_len = make_cbuffer('aa')
+
+        def make_stack(num_items):
+            stack = pointer(wally_tx_witness_stack())
+            self.assertEqual(WALLY_OK, wally_tx_witness_stack_init_alloc(num_items, stack))
+            for i in range(num_items):
+                self.assertEqual(WALLY_OK, wally_tx_witness_stack_add(stack, item, item_len))
+            return stack
+
+        empty, non_empty = make_stack(0), make_stack(1)
+
+        def make_tx(is_elements, witness, pegin_witness):
+            tx = pointer(wally_tx())
+            self.assertEqual(WALLY_OK, wally_tx_init_alloc(2, 0, 1, 1, tx))
+            if is_elements:
+                self.assertEqual(WALLY_OK, wally_tx_add_elements_raw_input(
+                    tx, txhash, txhash_len, 0, 0xffffffff, None, 0, witness,
+                    None, 0, None, 0, None, 0, None, 0, None, 0, None, 0, pegin_witness, 0))
+                self.assertEqual(WALLY_OK, wally_tx_add_elements_raw_output(
+                    tx, script, script_len, asset, asset_len, value, value_len,
+                    None, 0, None, 0, None, 0, 0))
+            else:
+                self.assertEqual(WALLY_OK, wally_tx_add_raw_input(
+                    tx, txhash, txhash_len, 0, 0xffffffff, None, 0, witness, 0))
+                self.assertEqual(WALLY_OK, wally_tx_add_raw_output(tx, 1, script, script_len, 0))
+            return tx
+
+        cases = [(False, None, None)]
+        if wally_is_elements_build()[1]:
+            cases.extend([(True, None, None), (True, None, empty), (True, empty, empty)])
+
+        for is_elements, _, pegin_witness in cases:
+            # A tx without any witness stacks
+            no_wit_tx = make_tx(is_elements, None, None)
+            ret, no_wit_hex = wally_tx_to_hex(no_wit_tx, USE_WITNESS)
+            self.assertEqual(WALLY_OK, ret)
+            ret, no_wit_weight = wally_tx_get_weight(no_wit_tx)
+            self.assertEqual(WALLY_OK, ret)
+            ret, no_wit_len = wally_tx_get_length(no_wit_tx, USE_WITNESS)
+            self.assertEqual(WALLY_OK, ret)
+
+            # The same tx with empty witness stacks does not have a witness:
+            # it is counted, serialized and weighed identically
+            tx = make_tx(is_elements, empty, pegin_witness)
+            self.assertEqual((WALLY_OK, 0), wally_tx_get_witness_count(tx))
+            self.assertEqual((WALLY_OK, no_wit_hex), wally_tx_to_hex(tx, USE_WITNESS))
+            self.assertEqual((WALLY_OK, no_wit_len), wally_tx_get_length(tx, USE_WITNESS))
+            self.assertEqual((WALLY_OK, no_wit_weight), wally_tx_get_weight(tx))
+            self.assertEqual(WALLY_OK, wally_tx_free(tx))
+
+            # A non-empty witness stack is a witness
+            tx = make_tx(is_elements, non_empty, pegin_witness)
+            self.assertEqual((WALLY_OK, 1), wally_tx_get_witness_count(tx))
+            ret, wit_hex = wally_tx_to_hex(tx, USE_WITNESS)
+            self.assertEqual(WALLY_OK, ret)
+            self.assertNotEqual(no_wit_hex, wit_hex)
+            ret, wit_weight = wally_tx_get_weight(tx)
+            self.assertEqual(WALLY_OK, ret)
+            self.assertTrue(wit_weight > no_wit_weight)
+            self.assertEqual(WALLY_OK, wally_tx_free(tx))
+            self.assertEqual(WALLY_OK, wally_tx_free(no_wit_tx))
+
+        self.assertEqual(WALLY_OK, wally_tx_witness_stack_free(empty))
+        self.assertEqual(WALLY_OK, wally_tx_witness_stack_free(non_empty))
+
     def test_elements_superfluous_issuance(self):
         """Tests for Elements inputs with the issuance flag but no amounts"""
         if not wally_is_elements_build()[1]:
