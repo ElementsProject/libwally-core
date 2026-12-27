@@ -1367,6 +1367,52 @@ class TransactionTests(unittest.TestCase):
         self.assertEqual(WALLY_OK, wally_tx_witness_stack_free(empty))
         self.assertEqual(WALLY_OK, wally_tx_witness_stack_free(non_empty))
 
+    def elements_tx_hex(self, flag='00', index='00000000', txhash='11' * 32,
+                        issuance='', asset='01' + '22' * 32,
+                        value='010000000000000001', witness=''):
+        """Make a serialized 1 input, 1 output Elements tx"""
+        return ('02000000' + flag +
+                '01' + txhash + index + '00' + 'ffffffff' + issuance +
+                '01' + asset + value + '00' + '0151' +
+                '00000000' + witness)
+
+    def test_elements_superfluous_witness(self):
+        """Tests for Elements txs with a witness flag but no witnesses"""
+        if not wally_is_elements_build()[1]:
+            self.skipTest('Elements support not enabled')
+
+        flags = USE_ELEMENTS | USE_WITNESS
+        # Input: issuance amount/inflation keys rangeproofs, script witness
+        # and peg-in witness. Output: surjection proof and rangeproof.
+        empty_in, empty_out = '00000000', '0000'
+
+        # With the witness flag set, at least one witness must be non-empty
+        tx_hex = self.elements_tx_hex(flag='01', witness=empty_in + empty_out)
+        self.assertEqual(WALLY_EINVAL, wally_tx_from_hex(utf8(tx_hex), flags, pointer(wally_tx())))
+        raw, raw_len = make_cbuffer(tx_hex)
+        self.assertEqual(WALLY_EINVAL, wally_tx_from_bytes(raw, raw_len, flags, pointer(wally_tx())))
+
+        for witness in [
+            '01aa' + '00' + '00' + '00' + empty_out,     # Issuance amount rangeproof
+            '00' + '01aa' + '00' + '00' + empty_out,     # Inflation keys rangeproof
+            '00' + '00' + '0101aa' + '00' + empty_out,   # Script witness
+            '00' + '00' + '00' + '0101aa' + empty_out,   # Peg-in witness
+            empty_in + '01aa' + '00',                    # Surjection proof
+            empty_in + '00' + '01aa',                    # Rangeproof
+        ]:
+            tx_hex = self.elements_tx_hex(flag='01', witness=witness)
+            tx = pointer(wally_tx())
+            self.assertEqual(WALLY_OK, wally_tx_from_hex(utf8(tx_hex), flags, tx))
+            self.assertEqual((WALLY_OK, tx_hex), wally_tx_to_hex(tx, USE_WITNESS))
+            self.assertEqual(WALLY_OK, wally_tx_free(tx))
+
+        # Without the witness flag, there is no witness section
+        tx_hex = self.elements_tx_hex()
+        tx = pointer(wally_tx())
+        self.assertEqual(WALLY_OK, wally_tx_from_hex(utf8(tx_hex), flags, tx))
+        self.assertEqual((WALLY_OK, tx_hex), wally_tx_to_hex(tx, USE_WITNESS))
+        self.assertEqual(WALLY_OK, wally_tx_free(tx))
+
     def test_elements_superfluous_issuance(self):
         """Tests for Elements inputs with the issuance flag but no amounts"""
         if not wally_is_elements_build()[1]:
