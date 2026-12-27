@@ -1,6 +1,7 @@
 #include "config.h"
 
 #include <wally_crypto.h>
+#include <wally_map.h>
 #include <wally_transaction.h>
 #include <wally_transaction_members.h>
 #include <stdlib.h>
@@ -299,6 +300,69 @@ static bool tx_pegin_issuance(const char *tx_hex, const char *txid_hex,
     return true;
 }
 
+/* Taproot signature hashes for input 0 of pegin_issuance_hex */
+static const struct {
+    uint32_t sighash;
+    const char *hash_hex;
+} pegin_issuance_taproot_cases[] = {
+    /* DEFAULT/ALL include the sha_outpoint_flags for all inputs */
+    { WALLY_SIGHASH_DEFAULT,
+      "d4359cc98863483767fa33e76381436c5eeaf542ac9f66e00e63e1c623bbaa20" },
+    { WALLY_SIGHASH_ALL,
+      "38589778212a7b41b03f6ff3ad16a49d7112674485a73ffaa1e6fc595498783d" },
+    /* ANYONECANPAY incluides the output flag byte of the signing input only */
+    { WALLY_SIGHASH_ALL | WALLY_SIGHASH_ANYONECANPAY,
+      "17ebd43104916e85d241b513f7177f932be34759e4c98ba02903f18ddba5b5cc" }
+};
+
+static bool test_pegin_issuance_taproot_sighash(void)
+{
+    static const char *spk_hex = "51203333333333333333333333333333333333333333333333333333333333333333";
+    static const char *asset_hex = "0125b251070e29ca19043cf33ccd7324e2ddab03ecc4ae0b5e77c4fc0e5cf6c95a";
+    static const char *value_hex = "01000000003b9aca00";
+    unsigned char spk[34], asset[33], value[9], genesis[SHA256_LEN], hash[SHA256_LEN];
+    struct wally_map *scripts, *assets, *values;
+    struct wally_tx *tx;
+    size_t written, i;
+    bool ok = true;
+
+    check_ret(wally_hex_to_bytes(spk_hex, spk, sizeof(spk), &written));
+    check_ret(wally_hex_to_bytes(asset_hex, asset, sizeof(asset), &written));
+    check_ret(wally_hex_to_bytes(value_hex, value, sizeof(value), &written));
+    memset(genesis, 0x44, sizeof(genesis));
+
+    check_ret(wally_map_init_alloc(1, NULL, &scripts));
+    check_ret(wally_map_init_alloc(1, NULL, &assets));
+    check_ret(wally_map_init_alloc(1, NULL, &values));
+    check_ret(wally_map_add_integer(scripts, 0, spk, sizeof(spk)));
+    check_ret(wally_map_add_integer(assets, 0, asset, sizeof(asset)));
+    check_ret(wally_map_add_integer(values, 0, value, sizeof(value)));
+
+    check_ret(wally_tx_from_hex(pegin_issuance_hex,
+                                WALLY_TX_FLAG_USE_WITNESS | WALLY_TX_FLAG_USE_ELEMENTS,
+                                &tx));
+
+    for (i = 0; i < sizeof(pegin_issuance_taproot_cases) / sizeof(pegin_issuance_taproot_cases[0]); ++i) {
+        char *hash_hex;
+        check_ret(wally_tx_get_input_signature_hash(tx, 0, scripts, assets, values,
+                                                    NULL, 0, 0, WALLY_NO_CODESEPARATOR,
+                                                    NULL, 0, genesis, sizeof(genesis),
+                                                    pegin_issuance_taproot_cases[i].sighash,
+                                                    WALLY_SIGTYPE_SW_V1, NULL,
+                                                    hash, sizeof(hash)));
+        check_ret(wally_hex_from_bytes(hash, sizeof(hash), &hash_hex));
+        if (strcmp(hash_hex, pegin_issuance_taproot_cases[i].hash_hex))
+            ok = false;
+        wally_free_string(hash_hex);
+    }
+
+    wally_tx_free(tx);
+    wally_map_free(scripts);
+    wally_map_free(assets);
+    wally_map_free(values);
+    return ok;
+}
+
 static bool test_tx_parse(void)
 {
     return tx_roundtrip(asset_issuance_hex, asset_issuance_sighash_hex) &&
@@ -314,6 +378,7 @@ int main(void)
 #define RUN(t) if (!t()) { printf(#t " test_tx() test failed!\n"); tests_ok = false; }
 
     RUN(test_tx_parse);
+    RUN(test_pegin_issuance_taproot_sighash);
 
     return tests_ok ? 0 : 1;
 }
