@@ -898,6 +898,59 @@ class TransactionTests(unittest.TestCase):
             ret = wally_tx_get_input_signature_hash(*args)
             self.assertEqual(ret, WALLY_EINVAL)
 
+    def test_elements_taproot_non_issuance_rangeproofs(self):
+        """Tests taproot signature hashes commit to all issuance rangeproofs"""
+        if not wally_is_elements_build()[1]:
+            self.skipTest('Elements support not enabled')
+
+        # Input 1 is not an issuance, but has issuance amount and inflation
+        # keys rangeproofs in its witness. Elements commits to these in
+        # sha_issuance_rangeproofs regardless (GetIssuanceRangeproofsSHA256).
+        # Expected hashes are from TaprootSignatureHash() in the Elements
+        # functional test framework (test_framework/script.py).
+        tx_hex = '0200000001021d4a79f38eff9c3c258ea1a98000d94707d5f57f2ccad03081ffd5632e54521e0100000000fdffffffd833b28fe67098b4891319d6cdfbb5bd36be54d916189376d314eac8c889f91b0200000000fdffffff010159ef870ed4d7c5f967c095f29b873f38927867bc23c4cd6203f2fc080d7ea10a014571a0c6eb8df91f0001510000000000000108cc4053323d31d2f00005168dc742880678343931121400000000'
+        tx = self.tx_deserialize_hex(tx_hex, True)
+        self.assertEqual(0, tx.inputs[1].features & 0x2) # Not an issuance
+        self.assertEqual(5, tx.inputs[1].issuance_amount_rangeproof_len)
+        self.assertEqual(6, tx.inputs[1].inflation_keys_rangeproof_len)
+
+        scripts, assets, values = [pointer(wally_map()) for i in range(3)]
+        for m in (scripts, assets, values):
+            self.assertEqual(WALLY_OK, wally_map_init_alloc(2, None, m))
+        for i, (script, asset, value) in enumerate([
+            ('5120ab80c561f7fb93b6bb996a7d814499d6e21a789f6a4b8a464974df3004977c12',
+             '010904bc240217a8e01b8234ad15c76c2a1bf3aa624875e07d88b1d1c46631e0d4',
+             '01292a26060cf5de3b'),
+            ('512016db865250e931c647f85ec1b9ffae7afcbfc4c7a78664818866f8de4160f8bf',
+             '01e08fd7b4a84fec1446ac1a25235cedc8b20c36e9d3969f8f9aad940e8705dbb8',
+             '01a66dd84048dde6df'),
+        ]):
+            for m, v in ((scripts, script), (assets, asset), (values, value)):
+                v, v_len = make_cbuffer(v)
+                self.assertEqual(WALLY_OK, wally_map_add_integer(m, i, v, v_len))
+
+        genesis, genesis_len = make_cbuffer('44' * 32)
+        out, out_len = make_cbuffer('00' * 32)
+        for index, sighash, expected in [
+            (0, 0x00, '5cf0b803f86b14bef6582562dbef667d1ae8fc2fc1e8f3eb676e0346d5ec124f'),
+            (0, 0x01, '88a70eb8532b52acc6f5bae3ff5d2eb24e6e5b7f78bb18b445bbfef91c40e7be'),
+            (0, 0x02, 'ee5d9211588c49c2b12fbd457bc808d124ca11a0c9bd65deff706d98785fa9a5'),
+            (0, 0x03, 'e06dbe2803e4a009d52e7bf3e2bdcffcf89812077a84b9c4146e3fdb88495476'),
+            (0, 0x81, '83fc35bd2fe885eb5d1c43ba6743648d52e3827de2de7705ab5218cb03071aaf'),
+            (1, 0x00, '53cd48c1ed5a88a9d1734114ff7c037364fbc26fab86958cde285dd9dbb3d7d0'),
+            (1, 0x01, '1492765d4c81b1a9cfc0a85d25f6c9acc0e63a12818618e208c495566f01ffe4'),
+            (1, 0x02, '0daab043fbe098257a6d2d319f17236710013e7f63a40485bcce7406cd0a8be4'),
+            (1, 0x81, 'a345c693d429a1af72bb4f993119cba771a5364fed435c483a7f31845dad99b3'),
+        ]:
+            ret = wally_tx_get_input_signature_hash(
+                tx, index, scripts, assets, values, None, 0, 0, 0xffffffff,
+                None, 0, genesis, genesis_len, sighash, SIGTYPE_SW_V1,
+                None, out, out_len)
+            self.assertEqual((ret, h(out[:out_len])), (WALLY_OK, utf8(expected)))
+
+        for m in (scripts, assets, values):
+            self.assertEqual(WALLY_OK, wally_map_free(m))
+
     def test_get_elements_legacy_signature_hash(self):
         """Tests for computing pre-segwit Elements signature hashes"""
         if not wally_is_elements_build()[1]:
