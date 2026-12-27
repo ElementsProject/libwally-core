@@ -1413,6 +1413,30 @@ class TransactionTests(unittest.TestCase):
         self.assertEqual((WALLY_OK, tx_hex), wally_tx_to_hex(tx, USE_WITNESS))
         self.assertEqual(WALLY_OK, wally_tx_free(tx))
 
+    def test_elements_null_output_commitments(self):
+        """Tests for parsing Elements outputs with null assets/values"""
+        if not wally_is_elements_build()[1]:
+            self.skipTest('Elements support not enabled')
+
+        flags = USE_ELEMENTS | USE_WITNESS
+        asset, value = '01' + '22' * 32, '010000000000000001'
+        # Null output assets and values cannot be parsed. The nonce may be null.
+        for asset, value, expected in [
+            (asset, value, WALLY_OK),
+            ('00',  value, WALLY_EINVAL),
+            (asset, '00',  WALLY_EINVAL),
+            ('00',  '00',  WALLY_EINVAL),
+        ]:
+            tx_hex = self.elements_tx_hex(asset=asset, value=value)
+            for extra_flags in [0, 0x4]: # WALLY_TX_FLAG_ALLOW_PARTIAL
+                tx = pointer(wally_tx())
+                self.assertEqual(expected, wally_tx_from_hex(utf8(tx_hex), flags | extra_flags, tx))
+                raw, raw_len = make_cbuffer(tx_hex)
+                self.assertEqual(expected, wally_tx_from_bytes(raw, raw_len, flags | extra_flags, pointer(wally_tx())))
+                if expected == WALLY_OK:
+                    self.assertEqual((WALLY_OK, tx_hex), wally_tx_to_hex(tx, USE_WITNESS))
+                    self.assertEqual(WALLY_OK, wally_tx_free(tx))
+
     def test_elements_superfluous_issuance(self):
         """Tests for Elements inputs with the issuance flag but no amounts"""
         if not wally_is_elements_build()[1]:
