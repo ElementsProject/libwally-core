@@ -9,6 +9,7 @@
 #include <include/wally_script.h>
 
 #include <limits.h>
+#include <stdlib.h>
 #include "pullpush.h"
 #include "script.h"
 #include "script_int.h"
@@ -2300,6 +2301,7 @@ int wally_tx_get_txid(const struct wally_tx *tx, unsigned char *bytes_out, size_
 {
     uint32_t flags = WALLY_TX_FLAG_ALLOW_PARTIAL;
     size_t is_elements = 0;
+    int ret;
 
 #ifdef BUILD_ELEMENTS
     if (wally_tx_is_elements(tx, &is_elements) != WALLY_OK)
@@ -2307,7 +2309,19 @@ int wally_tx_get_txid(const struct wally_tx *tx, unsigned char *bytes_out, size_
 #endif
     if (!is_elements)
         flags |= WALLY_TX_FLAG_PRE_BIP144;
-    return tx_to_hex_or_txid(tx, flags, NULL, bytes_out, len, is_elements);
+    ret = tx_to_hex_or_txid(tx, flags, NULL, bytes_out, len, is_elements);
+
+    /* FIXME FIXME FIXME FIXME FIXME FIXME FIXME FIXME */
+    /* reconcile */
+    /* FIXME FIXME FIXME FIXME FIXME FIXME FIXME FIXME */
+    if (ret != WALLY_ENOMEM) {
+        unsigned char txid[WALLY_TXHASH_LEN];
+        const int txio_ret = txio_get_txid(tx, bytes_out ? txid : NULL, len);
+        if (txio_ret != ret ||
+            (ret == WALLY_OK && memcmp(txid, bytes_out, sizeof(txid))))
+            abort();
+    }
+    return ret;
 }
 
 static int analyze_tx(const unsigned char *bytes, size_t bytes_len,

@@ -38,6 +38,12 @@ int bip341_tapleaf_hash(unsigned char leaf_version,
                         const unsigned char *script, size_t script_len,
                         bool is_elements, unsigned char *bytes_out, size_t len) WARN_UNUSED_RESULT;
 
+/* Compute the txid of a BTC or Elements tx by hashing its non-witness
+ * data directly, i.e. without serializing the tx.
+ */
+int txio_get_txid(const struct wally_tx *tx,
+                  unsigned char *bytes_out, size_t len) WARN_UNUSED_RESULT;
+
 /* Returns true if a tx passes all validation checks required to serialize,
  * weigh, sign or compute its txid. Pass WALLY_TX_FLAG_ALLOW_PARTIAL in
  * 'flags' to allow txs with no inputs and/or outputs. Defined in transaction.c.
