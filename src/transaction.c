@@ -503,8 +503,13 @@ static int tx_elements_input_issuance_init(
 #endif
 
     if (is_elements) {
+        bool has_issuance = nonce || entropy;
+#ifdef BUILD_ELEMENTS
+        has_issuance = has_issuance ||
+                       input->issuance_amount || input->inflation_keys;
+#endif /* BUILD_ELEMENTS */
         input->features |= WALLY_TX_IS_ELEMENTS;
-        if (nonce || entropy)
+        if (has_issuance)
             input->features |= WALLY_TX_IS_ISSUANCE;
     }
 
@@ -1343,8 +1348,9 @@ static int tx_add_elements_raw_input_at(
     if (is_coinbase)
         input.features |= WALLY_TX_IS_COINBASE;
     else if (is_elements) {
-        if (utxo_index & WALLY_TX_ISSUANCE_FLAG)
-            input.features |= WALLY_TX_IS_ISSUANCE;
+        if ((utxo_index & WALLY_TX_ISSUANCE_FLAG) ||
+            issuance_amount || inflation_keys)
+            input.features |= WALLY_TX_IS_ISSUANCE; /* Inferred if not flagged */
         if (utxo_index & WALLY_TX_PEGIN_FLAG)
             input.features |= WALLY_TX_IS_PEGIN;
     }

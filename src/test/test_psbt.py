@@ -376,6 +376,73 @@ class PSBTTests(unittest.TestCase):
             expected = WALLY_OK if sum(amounts) <= MAX_SATOSHI else WALLY_EINVAL
             self.assertEqual(ret, expected)
 
+    def test_pset_extract_pegin(self):
+        """Test extracted PSET inputs are peg-ins only if they have a peg-in witness"""
+        if not wally_is_elements_build()[1]:
+            self.skipTest('Elements support not enabled')
+
+        EXTRACT_NON_FINAL, IS_PEGIN, USE_WITNESS = 0x1, 0x4, 0x1
+        txhash, txhash_len = make_cbuffer('11' * 32)
+        asset, asset_len = make_cbuffer('01' + '22' * 32)
+        value, value_len = make_cbuffer('010000000000000001')
+        item, item_len = make_cbuffer('aa')
+
+        def make_stack(num_items):
+            stack = pointer(wally_tx_witness_stack())
+            self.assertEqual(WALLY_OK, wally_tx_witness_stack_init_alloc(num_items, stack))
+            for i in range(num_items):
+                self.assertEqual(WALLY_OK, wally_tx_witness_stack_add(stack, item, item_len))
+            return stack
+
+        hexes = []
+        for pegin_witness, expected in [
+            (None,          0),        # No peg-in witness
+            (make_stack(0), 0),        # Empty peg-in witness
+            (make_stack(1), IS_PEGIN), # Peg-in witness present
+        ]:
+            psbt = pointer(wally_psbt())
+            self.assertEqual(WALLY_OK, wally_psbt_init_alloc(2, 1, 1, 0, INIT_PSET, psbt))
+            tx_in = pointer(wally_tx_input())
+            self.assertEqual(WALLY_OK, wally_tx_elements_input_init_alloc(
+                txhash, txhash_len, 5, 0xffffffff, None, 0, None,
+                None, 0, None, 0, None, 0, None, 0, None, 0, None, 0, None, tx_in))
+            self.assertEqual(WALLY_OK, wally_psbt_add_tx_input_at(psbt, 0, 0, tx_in))
+            tx_out = pointer(wally_tx_output())
+            self.assertEqual(WALLY_OK, wally_tx_elements_output_init_alloc(
+                b'\x51', 1, asset, asset_len, value, value_len,
+                None, 0, None, 0, None, 0, tx_out))
+            self.assertEqual(WALLY_OK, wally_psbt_add_tx_output_at(psbt, 0, 0, tx_out))
+            if pegin_witness:
+                self.assertEqual(WALLY_OK, wally_psbt_input_set_pegin_witness(
+                    psbt.contents.inputs[0], pegin_witness))
+
+            tx = pointer(wally_tx())
+            self.assertEqual(WALLY_OK, wally_psbt_extract(psbt, EXTRACT_NON_FINAL, tx))
+            txin = tx.contents.inputs[0]
+            # The peg-in flag is never left in the input index
+            self.assertEqual(5, txin.index)
+            self.assertEqual(expected, txin.features & IS_PEGIN)
+            ret, tx_hex = wally_tx_to_hex(tx, USE_WITNESS)
+            self.assertEqual(WALLY_OK, ret)
+            hexes.append(tx_hex)
+            # The serialized outpoint index has the peg-in flag set for peg-ins
+            index_hex = '05000040' if expected else '05000000'
+            self.assertTrue(('11' * 32 + index_hex) in tx_hex)
+
+            # The peg-in witness itself is not copied to the extracted tx
+            self.assertFalse(bool(txin.pegin_witness))
+
+            self.assertEqual(WALLY_OK, wally_tx_free(tx))
+            self.assertEqual(WALLY_OK, wally_tx_input_free(tx_in))
+            self.assertEqual(WALLY_OK, wally_tx_output_free(tx_out))
+            self.assertEqual(WALLY_OK, wally_psbt_free(psbt))
+            if pegin_witness:
+                self.assertEqual(WALLY_OK, wally_tx_witness_stack_free(pegin_witness))
+
+        # No peg-in witness and an empty peg-in witness extract identically
+        self.assertEqual(hexes[0], hexes[1])
+        self.assertNotEqual(hexes[0], hexes[2])
+
     def test_v20dot1_changes(self):
         """See https://github.com/ElementsProject/libwally-core/issues/213
            Verify that core v20.1 changes to address the segwit fee attack now work"""
