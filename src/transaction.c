@@ -2121,14 +2121,14 @@ static int tx_to_bytes(const struct wally_tx *tx,
 
     for (i = 0; i < tx->num_inputs; ++i) {
         const struct wally_tx_input *input = tx->inputs + i;
+        uint32_t index = input->index;
         memcpy(p, input->txhash, sizeof(input->txhash));
         p += sizeof(input->txhash);
         if (input->features & WALLY_TX_IS_ISSUANCE)
-            p += uint32_to_le_bytes(input->index | WALLY_TX_ISSUANCE_FLAG, p);
-        else if (input->features & WALLY_TX_IS_PEGIN)
-            p += uint32_to_le_bytes(input->index | WALLY_TX_PEGIN_FLAG, p);
-        else
-            p += uint32_to_le_bytes(input->index, p);
+            index |= WALLY_TX_ISSUANCE_FLAG;
+        if (input->features & WALLY_TX_IS_PEGIN)
+            index |= WALLY_TX_PEGIN_FLAG;
+        p += uint32_to_le_bytes(index, p);
         p += varbuff_to_bytes(input->script, input->script_len, p);
         p += uint32_to_le_bytes(input->sequence, p);
         if (input->features & WALLY_TX_IS_ISSUANCE) {
