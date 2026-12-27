@@ -2399,6 +2399,8 @@ static int pull_tx_output(const unsigned char **cursor, size_t *max,
             !pull_commitment(&val, &val_len, &nonce, &nonce_len,
                              confidential_nonce_length_from_bytes))
             return WALLY_EINVAL;
+        if (!asset || !value)
+            return WALLY_EINVAL; /* Elements: "Confidential values may not be null" */
 
         /* Note unlike non-Elements, script can be empty for fee outputs */
         pull_varint_buff(&val, &val_len, &script, &script_len);

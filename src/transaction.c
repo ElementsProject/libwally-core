@@ -2393,7 +2393,14 @@ static int analyze_tx(const unsigned char *bytes, size_t bytes_len,
 
     for (i = 0; i < *num_outputs; ++i) {
         if (is_elements) {
+            /* Null assets and values cannot be parsed. The nonce may be null */
+            ensure_n(sizeof(uint8_t));
+            if (*p == WALLY_TX_ASSET_CT_EMPTY_PREFIX)
+                return WALLY_EINVAL; /* Elements: "Confidential values may not be null" */
             ensure_committed_asset();
+            ensure_n(sizeof(uint8_t));
+            if (*p == WALLY_TX_ASSET_CT_EMPTY_PREFIX)
+                return WALLY_EINVAL; /* Elements: "Confidential values may not be null" */
             ensure_committed_value();
             ensure_committed_nonce();
         } else {
