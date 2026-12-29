@@ -186,6 +186,87 @@ static bool si_equal(const script_iter *a, const script_iter *b)
            a->data_len == b->data_len && a->opcode == b->opcode;
 }
 
+/* Match 'pattern' against the first opcodes of a script */
+static bool match_first(const unsigned char *script, size_t script_len,
+                        const uint32_t *pattern, size_t pattern_len)
+{
+    script_iter si;
+
+    si_init(&si, script, script_len);
+    return si_next(&si) && si_match(&si, pattern, pattern_len, NULL, 0, NULL);
+}
+
+static bool test_pubkey(void)
+{
+    /* The secp256k1 generator point G as a compressed and uncompressed pubkey */
+    static const unsigned char pk_c[] = {
+        0x02, 0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac, 0x55, 0xa0, 0x62,
+        0x95, 0xce, 0x87, 0x0b, 0x07, 0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28,
+        0xd9, 0x59, 0xf2, 0x81, 0x5b, 0x16, 0xf8, 0x17, 0x98
+    };
+    static const unsigned char pk_u[] = {
+        0x04, 0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac, 0x55, 0xa0, 0x62,
+        0x95, 0xce, 0x87, 0x0b, 0x07, 0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28,
+        0xd9, 0x59, 0xf2, 0x81, 0x5b, 0x16, 0xf8, 0x17, 0x98, 0x48, 0x3a, 0xda,
+        0x77, 0x26, 0xa3, 0xc4, 0x65, 0x5d, 0xa4, 0xfb, 0xfc, 0x0e, 0x11, 0x08,
+        0xa8, 0xfd, 0x17, 0xb4, 0x48, 0xa6, 0x85, 0x54, 0x19, 0x9c, 0x47, 0xd0,
+        0x8f, 0xfb, 0x10, 0xd4, 0xb8
+    };
+    static const uint32_t push_33[] = { SI_PUSH, sizeof(pk_c) };
+    static const uint32_t pk_33[] = { SI_PUBKEY, sizeof(pk_c) };
+    static const uint32_t pk_65[] = { SI_PUBKEY, sizeof(pk_u) };
+    static const uint32_t no_len[] = { SI_PUBKEY }; /* Pattern is missing its length */
+    static const uint32_t multisig[] = {
+        OP_1, SI_PUBKEY, sizeof(pk_c), OP_1, OP_CHECKMULTISIG
+    };
+    unsigned char script[sizeof(pk_u) + 5];
+    size_t i;
+    bool ok = true;
+
+    /* A minimal push of a compressed pubkey */
+    script[0] = sizeof(pk_c);
+    memcpy(script + 1, pk_c, sizeof(pk_c));
+    ok &= check(match_first(script, 1 + sizeof(pk_c), pk_33, NUM_ELEMS(pk_33)),
+                "pubkey: compressed");
+    ok &= check(!match_first(script, 1 + sizeof(pk_c), pk_65, NUM_ELEMS(pk_65)),
+                "pubkey: wrong length");
+    ok &= check(!match_first(script, 1 + sizeof(pk_c), no_len, NUM_ELEMS(no_len)),
+                "pubkey: pattern has no length");
+    /* The same key in a 1of1 multisig script */
+    script[0] = OP_1;
+    script[1] = sizeof(pk_c);
+    memcpy(script + 2, pk_c, sizeof(pk_c));
+    script[2 + sizeof(pk_c)] = OP_1;
+    script[3 + sizeof(pk_c)] = OP_CHECKMULTISIG;
+    ok &= check(match_first(script, 4 + sizeof(pk_c), multisig, NUM_ELEMS(multisig)),
+                "pubkey: in a longer pattern");
+    /* The same key pushed non-minimally is not matched */
+    script[0] = OP_PUSHDATA1;
+    script[1] = sizeof(pk_c);
+    memcpy(script + 2, pk_c, sizeof(pk_c));
+    ok &= check(!match_first(script, 2 + sizeof(pk_c), pk_33, NUM_ELEMS(pk_33)),
+                "pubkey: non-minimal push");
+    /* Bytes of the correct length that are not valid pubkeys */
+    for (i = 0; i < 2; ++i) {
+        script[0] = sizeof(pk_c);
+        memset(script + 1, i ? 0x00 : 0x11, sizeof(pk_c));
+        if (!i)
+            script[1] = 0x02; /* Valid prefix, x coordinate not on the curve */
+        ok &= check(!match_first(script, 1 + sizeof(pk_c), pk_33, NUM_ELEMS(pk_33)),
+                    "pubkey: invalid key");
+        ok &= check(match_first(script, 1 + sizeof(pk_c), push_33, NUM_ELEMS(push_33)),
+                    "pubkey: SI_PUSH ignores key validity");
+    }
+    /* A minimal push of an uncompressed pubkey */
+    script[0] = sizeof(pk_u);
+    memcpy(script + 1, pk_u, sizeof(pk_u));
+    ok &= check(match_first(script, 1 + sizeof(pk_u), pk_65, NUM_ELEMS(pk_65)),
+                "pubkey: uncompressed");
+    ok &= check(!match_first(script, 1 + sizeof(pk_u), pk_33, NUM_ELEMS(pk_33)),
+                "pubkey: uncompressed as compressed");
+    return ok;
+}
+
 static bool test_match(void)
 {
     /* DUP HASH160 <20 bytes> EQUALVERIFY CHECKSIG 144 CSV */
@@ -263,6 +344,7 @@ int main(void)
     ok &= test_no_opcode();
     ok &= test_minimal_push();
     ok &= test_number();
+    ok &= test_pubkey();
     ok &= test_match();
     return ok ? 0 : 1;
 }

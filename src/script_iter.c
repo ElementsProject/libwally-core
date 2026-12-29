@@ -1,5 +1,6 @@
 #include "script_iter.h"
 #include <include/wally_core.h>
+#include <include/wally_crypto.h>
 #include <include/wally_script.h>
 #include "internal.h"
 
@@ -132,9 +133,11 @@ bool si_match(script_iter *si, const uint32_t *pattern, size_t pattern_len,
 
     while (i < pattern_len) {
         const uint32_t elem = pattern[i++];
-        if (elem == SI_PUSH) {
+        if (elem == SI_PUSH || elem == SI_PUBKEY) {
             if (i >= pattern_len || !si_is_minimal_push(&s) ||
-                s.data_len != pattern[i++])
+                s.data_len != pattern[i++] ||
+                (elem == SI_PUBKEY &&
+                 wally_ec_public_key_verify(s.data, s.data_len) != WALLY_OK))
                 return false;
         } else if (elem == SI_NUMBER) {
             if (i + 1 >= pattern_len || !si_get_number(&s, &v) ||

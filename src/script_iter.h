@@ -24,10 +24,12 @@ typedef struct script_iter {
 /* Pattern elements for si_match(). Each element of a pattern is an opcode,
  * or one of the following followed by its arguments:
  * SI_PUSH, len: A minimal push of exactly 'len' bytes.
+ * SI_PUBKEY, len: A minimal valid public key push of exactly 'len' bytes.
  * SI_NUMBER, min, max: A uint32_t number from 'min' to 'max' inclusive.
  */
 #define SI_PUSH   0x100
-#define SI_NUMBER 0x200
+#define SI_PUBKEY 0x200
+#define SI_NUMBER 0x400
 
 /* Prepare to iterate a script. Use si_next() to read the first opcode */
 void si_init(script_iter *si, const unsigned char *script, size_t script_len);
