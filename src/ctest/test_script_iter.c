@@ -69,6 +69,8 @@ static bool test_iterate(void)
         ok &= check(count_opcodes(bad[i], bad_len[i]) == -1, "iterate: truncated");
     si_init(&si, NULL, 1);
     ok &= check(!si_next(&si) && si_is_error(&si), "iterate: NULL script");
+    si_init(&si, script, 0);
+    ok &= check(!si_next(&si) && si_is_error(&si), "iterate: script with no length");
     return ok;
 }
 

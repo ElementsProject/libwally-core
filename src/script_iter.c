@@ -1,10 +1,15 @@
 #include "script_iter.h"
 #include <include/wally_core.h>
 #include <include/wally_script.h>
+#include "internal.h"
 
 void si_init(script_iter *si, const unsigned char *script, size_t script_len)
 {
-    si->script = script || !script_len ? script : NULL;
+    if (BYTES_INVALID(script, script_len)) {
+        script = NULL;
+        script_len = 1;
+    }
+    si->script = script;
     si->script_len = script_len;
     si->next = 0;
     si->data = NULL;
