@@ -159,13 +159,13 @@ static bool test_number(void)
         { { 0x02, 0x80, 0x00 }, 3, true, 128 },
         { { 0x02, 0x80, 0x80 }, 3, true, -128 },
         { { 0x04, 0xff, 0xff, 0xff, 0x7f }, 5, true, 0x7fffffff },
-        { { 0x01, 0x10 }, 2, false, 0 },              /* Should be OP_16 */
-        { { 0x01, 0x00 }, 2, false, 0 },              /* Should be OP_0 */
-        { { 0x01, 0x80 }, 2, false, 0 },              /* Negative zero */
-        { { 0x02, 0x11, 0x00 }, 3, false, 0 },        /* Non-minimal */
-        { { 0x05, 1, 2, 3, 4, 5 }, 6, false, 0 },     /* Too long */
+        { { 0x01, 0x10 }, 2, false, 0 },               /* Should be OP_16 */
+        { { 0x01, 0x00 }, 2, false, 0 },               /* Should be OP_0 */
+        { { 0x01, 0x80 }, 2, false, 0 },               /* Negative zero */
+        { { 0x02, 0x11, 0x00 }, 3, false, 0 },         /* Non-minimal */
+        { { 0x05, 1, 2, 3, 4, 5 }, 6, false, 0 },      /* Too long */
         { { OP_PUSHDATA1, 0x01, 0x11 }, 3, false, 0 }, /* Non-minimal push */
-        { { OP_DUP }, 1, false, 0 }                   /* Not a number */
+        { { OP_DUP }, 1, false, 0 }                    /* Not a number */
     };
     size_t i;
     bool ok = true;
