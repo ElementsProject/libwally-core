@@ -5,6 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "ccan/ccan/compiler/compiler.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -35,7 +37,7 @@ void si_init(script_iter *si, const unsigned char *script, size_t script_len);
 /* Move to the next opcode. Returns false at the end of the script, or if the
  * script is malformed (see si_is_error()).
  */
-bool si_next(script_iter *si);
+bool si_next(script_iter *si) WARN_UNUSED_RESULT;
 
 /* Whether the script is malformed (a push overran the end of the script) */
 bool si_is_error(const script_iter *si);
@@ -49,7 +51,7 @@ bool si_is_minimal_push(const script_iter *si);
 /* Get the number pushed by the current opcode: OP_0, OP_1NEGATE, OP_1 to OP_16,
  * or a minimally encoded number push of up to 4 bytes.
  */
-bool si_get_number(const script_iter *si, int64_t *value_out);
+bool si_get_number(const script_iter *si, int64_t *value_out) WARN_UNUSED_RESULT;
 
 /* Match opcodes from the current opcode onwards against a pattern.
  * 'si' is left at the last matched opcode on success, unchanged on failure.
@@ -57,7 +59,8 @@ bool si_get_number(const script_iter *si, int64_t *value_out);
  * for each match. note 'written' can only be <= 'pattern_len' on return.
  */
 bool si_match(script_iter *si, const uint32_t *pattern, size_t pattern_len,
-              script_iter *matched, size_t matched_len, size_t *written);
+              script_iter *matched, size_t matched_len, size_t *written)
+    WARN_UNUSED_RESULT;
 
 #ifdef __cplusplus
 }

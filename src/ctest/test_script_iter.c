@@ -191,7 +191,7 @@ static bool test_match(void)
     written = NUM_ELEMS(matched);
     ok &= check(!si_match(&si, pkh, NUM_ELEMS(pkh), NULL, 0, &written) && !written,
                 "match: before first opcode");
-    si_next(&si);
+    ok &= check(si_next(&si), "match: first opcode");
     start = si;
     ok &= check(!si_match(&si, wrong_len, NUM_ELEMS(wrong_len), NULL, 0, NULL) &&
                 si_equal(&si, &start), "match: failure leaves iterator unchanged");
