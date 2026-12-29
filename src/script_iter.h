@@ -11,9 +11,7 @@
 extern "C" {
 #endif
 
-/* An iterator over the opcodes of a script.
- * Iterating does not allocate memory or copy any script data.
- */
+/* A const iterator over the opcodes of a script */
 typedef struct script_iter {
     const unsigned char *script; /* The script, or NULL if it is malformed */
     size_t script_len;           /* Length of 'script' */
@@ -26,7 +24,7 @@ typedef struct script_iter {
 /* Pattern elements for si_match(). Each element of a pattern is an opcode,
  * or one of the following followed by its arguments:
  * SI_PUSH, len: A minimal push of exactly 'len' bytes.
- * SI_NUMBER, min, max: A number from 'min' to 'max' inclusive (see si_get_number).
+ * SI_NUMBER, min, max: A uint32_t number from 'min' to 'max' inclusive.
  */
 #define SI_PUSH   0x100
 #define SI_NUMBER 0x200
@@ -39,7 +37,7 @@ void si_init(script_iter *si, const unsigned char *script, size_t script_len);
  */
 bool si_next(script_iter *si) WARN_UNUSED_RESULT;
 
-/* Whether the script is malformed (a push overran the end of the script) */
+/* Whether an error was encountered while iterating */
 bool si_is_error(const script_iter *si);
 
 /* Whether the current opcode pushes data (OP_0 to OP_PUSHDATA4) */
