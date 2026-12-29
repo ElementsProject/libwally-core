@@ -173,7 +173,9 @@ static bool test_match(void)
     const uint32_t wrong_len[] = { OP_DUP, OP_HASH160, SI_PUSH, 32 };
     const uint32_t too_long[] = { SI_NUMBER, 1, 1000, OP_CHECKSEQUENCEVERIFY, OP_DROP };
     const uint32_t bad_pattern[] = { OP_DUP, SI_PUSH };
-    script_iter si, start, matched[6];
+    enum { PKH_OPS = 5, OLDER_OPS = 2 }; /* match length for 'pkh'/'older' */
+    script_iter si, start, matched[NUM_ELEMS(pkh)];
+    size_t written;
     int64_t v;
     bool ok = true;
 
@@ -186,25 +188,46 @@ static bool test_match(void)
     script[28] = OP_CHECKSEQUENCEVERIFY;
 
     si_init(&si, script, sizeof(script));
-    ok &= check(!si_match(&si, pkh, NUM_ELEMS(pkh), NULL), "match: before first opcode");
+    written = NUM_ELEMS(matched);
+    ok &= check(!si_match(&si, pkh, NUM_ELEMS(pkh), NULL, 0, &written) && !written,
+                "match: before first opcode");
     si_next(&si);
     start = si;
-    ok &= check(!si_match(&si, wrong_len, NUM_ELEMS(wrong_len), NULL) &&
+    ok &= check(!si_match(&si, wrong_len, NUM_ELEMS(wrong_len), NULL, 0, NULL) &&
                 si_equal(&si, &start), "match: failure leaves iterator unchanged");
-    ok &= check(!si_match(&si, bad_pattern, NUM_ELEMS(bad_pattern), NULL),
+    ok &= check(!si_match(&si, bad_pattern, NUM_ELEMS(bad_pattern), NULL, 0, NULL),
                 "match: truncated pattern");
-    ok &= check(si_match(&si, pkh, NUM_ELEMS(pkh), matched), "match: pkh");
+    /* 'matched' with no room for every matched opcode: fails, unchanged */
+    written = NUM_ELEMS(matched);
+    ok &= check(!si_match(&si, pkh, NUM_ELEMS(pkh), matched, PKH_OPS - 1, &written) &&
+                !written && si_equal(&si, &start), "match: matched too small");
+    /* A NULL 'matched' records nothing and ignores 'matched_len' */
+    ok &= check(si_match(&si, pkh, NUM_ELEMS(pkh), NULL, 0, &written) && !written,
+                "match: NULL matched");
+    ok &= check(si.opcode == OP_CHECKSIG, "match: NULL matched still matches");
+    /* Rewind and match again, recording the state of each matched opcode */
+    si = start;
+    memset(matched, 0, sizeof(matched));
+    written = NUM_ELEMS(matched);
+    ok &= check(si_match(&si, pkh, NUM_ELEMS(pkh), matched, PKH_OPS, &written) &&
+                written == PKH_OPS, "match: pkh");
     ok &= check(si.opcode == OP_CHECKSIG, "match: left at last opcode");
     ok &= check(matched[2].data_len == 20 && matched[2].data == script + 3,
                 "match: matched push");
+    ok &= check(matched[written].opcode == 0, "match: no entries beyond 'written'");
     ok &= check(si_next(&si), "match: next");
     start = si;
-    ok &= check(!si_match(&si, older_range, NUM_ELEMS(older_range), NULL),
+    ok &= check(!si_match(&si, older_range, NUM_ELEMS(older_range), NULL, 0, NULL),
                 "match: number out of range");
-    ok &= check(!si_match(&si, too_long, NUM_ELEMS(too_long), NULL),
+    ok &= check(!si_match(&si, too_long, NUM_ELEMS(too_long), NULL, 0, NULL),
                 "match: script ends before pattern");
-    ok &= check(si_match(&si, older, NUM_ELEMS(older), matched), "match: older");
+    /* 'older' has 4 pattern elements but matches only 2 opcodes */
+    memset(matched, 0, sizeof(matched));
+    written = NUM_ELEMS(matched);
+    ok &= check(si_match(&si, older, NUM_ELEMS(older), matched, NUM_ELEMS(matched),
+                         &written) && written == OLDER_OPS, "match: older");
     ok &= check(si_get_number(&matched[0], &v) && v == 144, "match: matched number");
+    ok &= check(matched[written].opcode == 0, "match: no entries beyond 'written'");
     ok &= check(!si_next(&si) && !si_is_error(&si), "match: end");
     return ok;
 }

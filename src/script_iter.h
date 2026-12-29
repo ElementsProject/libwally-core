@@ -51,13 +51,13 @@ bool si_is_minimal_push(const script_iter *si);
  */
 bool si_get_number(const script_iter *si, int64_t *value_out);
 
-/* Match the opcodes from the current opcode onwards against a pattern.
- * On success, the iterator is left at the last matched opcode and if 'matched'
- * is non-NULL, it receives the iterator state of each matched opcode. On
- * failure the iterator is left unchanged.
+/* Match opcodes from the current opcode onwards against a pattern.
+ * 'si' is left at the last matched opcode on success, unchanged on failure.
+ * 'matched' and 'written' are ignored if NULL, otherwise they hold the iter
+ * for each match. note 'written' can only be <= 'pattern_len' on return.
  */
 bool si_match(script_iter *si, const uint32_t *pattern, size_t pattern_len,
-              script_iter *matched);
+              script_iter *matched, size_t matched_len, size_t *written);
 
 #ifdef __cplusplus
 }

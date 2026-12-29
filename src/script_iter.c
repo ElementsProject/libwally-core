@@ -112,12 +112,14 @@ bool si_get_number(const script_iter *si, int64_t *value_out)
 }
 
 bool si_match(script_iter *si, const uint32_t *pattern, size_t pattern_len,
-              script_iter *matched)
+              script_iter *matched, size_t matched_len, size_t *written)
 {
     script_iter s = *si;
-    size_t i = 0;
+    size_t i = 0, num_matched = 0;
     int64_t v;
 
+    if (written)
+        *written = 0;
     if (!pattern || !pattern_len || si_is_error(si) || !si->next)
         return false; /* No pattern, or no current opcode */
 
@@ -134,11 +136,16 @@ bool si_match(script_iter *si, const uint32_t *pattern, size_t pattern_len,
             i += 2;
         } else if (elem > 0xff || s.opcode != elem)
             return false;
-        if (matched)
-            *matched++ = s;
+        if (matched) {
+            if (num_matched >= matched_len)
+                return false; /* 'matched' has no room for this opcode */
+            matched[num_matched++] = s;
+        }
         if (i < pattern_len && !si_next(&s))
             return false; /* Script ended before the pattern */
     }
+    if (written)
+        *written = num_matched;
     *si = s;
     return true;
 }
