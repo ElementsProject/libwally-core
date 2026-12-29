@@ -64,7 +64,7 @@ bool si_is_error(const script_iter *si)
 
 bool si_is_push(const script_iter *si)
 {
-    return si->opcode <= OP_PUSHDATA4;
+    return si->next && si->opcode <= OP_PUSHDATA4;
 }
 
 bool si_is_minimal_push(const script_iter *si)
@@ -93,6 +93,8 @@ bool si_get_number(const script_iter *si, int64_t *value_out)
     size_t i;
 
     *value_out = 0;
+    if (!si->next)
+        return false; /* si_next() has not been called */
     if (si->opcode == OP_0)
         return true;
     if (si->opcode == OP_1NEGATE) {

@@ -29,7 +29,7 @@ typedef struct script_iter {
 #define SI_PUSH   0x100
 #define SI_NUMBER 0x200
 
-/* Prepare to iterate a script. si_next() reads the first opcode. */
+/* Prepare to iterate a script. Use si_next() to read the first opcode */
 void si_init(script_iter *si, const unsigned char *script, size_t script_len);
 
 /* Move to the next opcode. Returns false at the end of the script, or if the
@@ -47,7 +47,8 @@ bool si_is_push(const script_iter *si);
 bool si_is_minimal_push(const script_iter *si);
 
 /* Get the number pushed by the current opcode: OP_0, OP_1NEGATE, OP_1 to OP_16,
- * or a minimally encoded number push of up to 4 bytes.
+ * or a minimally encoded number push of up to 4 bytes. Returns false with
+ * *value_out set to 0 if there is no current opcode or it is not a number.
  */
 bool si_get_number(const script_iter *si, int64_t *value_out) WARN_UNUSED_RESULT;
 

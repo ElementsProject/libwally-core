@@ -74,6 +74,29 @@ static bool test_iterate(void)
     return ok;
 }
 
+/* The accessors must not report a current opcode before si_next() is called */
+static bool test_no_opcode(void)
+{
+    static const unsigned char script[] = { OP_DUP, 0x02, 0xaa, 0xbb };
+    script_iter si;
+    int64_t v = 1234;
+    bool ok = true;
+
+    /* si_init() leaves opcode set to OP_0, which looks like a push */
+    si_init(&si, script, sizeof(script));
+    ok &= check(!si_is_push(&si), "no opcode: is_push");
+    ok &= check(!si_is_minimal_push(&si), "no opcode: is_minimal_push");
+    ok &= check(!si_get_number(&si, &v) && !v, "no opcode: get_number");
+    ok &= check(si_next(&si) && si.opcode == OP_DUP, "no opcode: first next");
+    ok &= check(!si_is_push(&si), "no opcode: OP_DUP is not a push");
+    ok &= check(si_next(&si) && si.opcode == 0x02, "no opcode: second next");
+    ok &= check(si_is_push(&si) && si_is_minimal_push(&si), "no opcode: push after next");
+    /* A malformed script has no current opcode either */
+    si_init(&si, NULL, 1);
+    ok &= check(si_is_error(&si) && !si_get_number(&si, &v), "no opcode: error state");
+    return ok;
+}
+
 static bool is_minimal(const unsigned char *script, size_t script_len)
 {
     script_iter si;
@@ -237,6 +260,7 @@ static bool test_match(void)
 int main(void)
 {
     bool ok = test_iterate();
+    ok &= test_no_opcode();
     ok &= test_minimal_push();
     ok &= test_number();
     ok &= test_match();
