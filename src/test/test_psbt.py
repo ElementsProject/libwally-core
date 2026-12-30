@@ -2287,7 +2287,9 @@ class PSBTTests(unittest.TestCase):
 
     def test_finalize_legacy_multisig(self):
         """Bare and P2SH multisig scriptSigs are OP_0 <sig>... followed, for P2SH
-        only, by the redeem script. The keys need not be valid in miniscript."""
+        only, by the redeem script. The keys must be valid public keys for the
+        script to be recognised as multisig, so a script with an off-curve key
+        is left unfinalized."""
         pubs = []
         for i in (111, 222):
             pub, pub_len = make_cbuffer('00' * 33)
@@ -2301,9 +2303,9 @@ class PSBTTests(unittest.TestCase):
         der = bytes.fromhex('3044' + '0220' + '11' * 32 + '0220' + '22' * 32) + b'\x01'
         push = lambda data: bytes([len(data)]) + data
 
-        for keys, signers in [(pubs, pubs),
-                              ([uncompressed, pubs[1]], [uncompressed, pubs[1]]),
-                              ([pubs[0], off_curve], pubs[:1])]:
+        for keys, signers, finalized in [(pubs, pubs, True),
+                                         ([uncompressed, pubs[1]], [uncompressed, pubs[1]], True),
+                                         ([pubs[0], off_curve], pubs[:1], False)]:
             script = bytes([0x50 + len(signers)]) + b''.join(push(k) for k in keys)
             script += bytes([0x50 + len(keys), 0xae])
             for is_p2sh in (False, True):
@@ -2321,10 +2323,12 @@ class PSBTTests(unittest.TestCase):
                     self.assertEqual(WALLY_OK, wally_psbt_add_input_signature(
                         psbt, 0, pub, len(pub), der, len(der)))
                 self.assertEqual(WALLY_OK, wally_psbt_finalize(psbt, 0))
-                expected = b'\x00' + push(der) * len(signers)
-                if is_p2sh:
-                    # 2 compressed keys fit in a direct push, else OP_PUSHDATA1
-                    expected += (b'\x4c' if len(redeem) > 75 else b'') + push(redeem)
+                expected = b''
+                if finalized:
+                    expected = b'\x00' + push(der) * len(signers)
+                    if is_p2sh:
+                        # 2 compressed keys fit in a direct push, else OP_PUSHDATA1
+                        expected += (b'\x4c' if len(redeem) > 75 else b'') + push(redeem)
                 buf, buf_len = make_cbuffer('00' * 512)
                 ret, written = wally_psbt_get_input_final_scriptsig(psbt, 0, buf, buf_len)
                 self.assertEqual((ret, bytes(buf[:written])), (WALLY_OK, expected))

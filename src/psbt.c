@@ -6289,17 +6289,17 @@ static bool finalize_p2wsh(const struct wally_psbt *psbt,
 
     ms_satisfy_node(descriptor->top_node, &stfr, true, &sat, &dissat);
     wally_descriptor_free(descriptor);
-    if (sat.witness.kind == MS_WITNESS_OOM)
+    if (sat.witness_kind == MS_WITNESS_OOM)
         *ret_out = WALLY_ENOMEM;
 
-    if (*ret_out != WALLY_OK || sat.witness.kind != MS_WITNESS_STACK)
+    if (*ret_out != WALLY_OK || sat.witness_kind != MS_WITNESS_STACK)
         goto cleanup;
 
     *ret_out = wally_tx_witness_stack_init_alloc(sat.witness.num_items + 1, &witness);
     for (i = 0; *ret_out == WALLY_OK && i < sat.witness.num_items; i++)
         *ret_out = wally_tx_witness_stack_add(witness,
-                                              sat.witness.items[i].data,
-                                              sat.witness.items[i].data_len);
+                                              sat.witness.items[i].witness,
+                                              sat.witness.items[i].witness_len);
     if (*ret_out == WALLY_OK)
         *ret_out = wally_tx_witness_stack_add(witness, ws->value, ws->value_len);
     if (*ret_out != WALLY_OK)
@@ -6499,7 +6499,7 @@ static int select_best_tapscript_leaf(
                 &ctx
             };
             ms_satisfy_node(descriptor->top_node, &stfr, true, &sat, &dissat);
-            if (sat.witness.kind == MS_WITNESS_OOM)
+            if (sat.witness_kind == MS_WITNESS_OOM)
                 ret = WALLY_ENOMEM;
         }
         wally_descriptor_free(descriptor);
@@ -6510,15 +6510,16 @@ static int select_best_tapscript_leaf(
             return ret; /* Hashing or allocation failed */
         }
 
-        if (sat.witness.kind != MS_WITNESS_STACK) {
+        if (sat.witness_kind != MS_WITNESS_STACK) {
             ms_satisfaction_free(&sat);
             continue;
         }
 
-        /* Compute witness weight from ms_witness items */
+        /* Compute witness weight from the satisfaction witness */
         w = varint_get_length(sat.witness.num_items + 2);
         for (j = 0; j < sat.witness.num_items; j++)
-            w += varint_get_length(sat.witness.items[j].data_len) + sat.witness.items[j].data_len;
+            w += varint_get_length(sat.witness.items[j].witness_len) +
+                 sat.witness.items[j].witness_len;
         w += varint_get_length(script_len) + script_len;
         w += varint_get_length(ctrl_len) + ctrl_len;
 
@@ -6548,8 +6549,8 @@ static int select_best_tapscript_leaf(
         }
         for (i = 0; i < best_sat.witness.num_items; i++) {
             int ret = wally_tx_witness_stack_add(ws,
-                    best_sat.witness.items[i].data,
-                    best_sat.witness.items[i].data_len);
+                    best_sat.witness.items[i].witness,
+                    best_sat.witness.items[i].witness_len);
             if (ret != WALLY_OK) {
                 wally_tx_witness_stack_free(ws);
                 ms_satisfaction_free(&best_sat);
