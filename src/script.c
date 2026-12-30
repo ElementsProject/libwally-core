@@ -9,6 +9,7 @@
 
 #include <limits.h>
 #include "script_int.h"
+#include "script_iter.h"
 
 /* varint tags and limits */
 #define VI_TAG_16 253
@@ -23,6 +24,10 @@
 
 /* Max size of a DER-encoded signature with sighash flag appended */
 #define DER_AND_HASH_MAX_LEN (EC_SIGNATURE_DER_MAX_LEN + 1)
+
+/* The range of relative locktimes in blocks accepted by the CSV scriptPubKeys */
+#define CSV_BLOCKS_MIN 17
+#define CSV_BLOCKS_MAX 65535
 
 static bool script_flags_ok(uint32_t flags, uint32_t extra_flags)
 {
@@ -344,6 +349,31 @@ size_t confidential_value_to_bytes(const unsigned char *bytes, size_t bytes_len,
     return !bytes_len ? 1 : bytes_len;
 }
 
+/* Initialize and match a script iterator against a pattern of opcodes */
+static bool scriptpubkey_match(script_iter *si, const unsigned char *script, size_t script_len,
+                               const uint32_t *pattern, size_t pattern_len,
+                               size_t *matched, size_t matched_len)
+{
+    si_init(si, script, script_len);
+    return si_next(si) &&
+           si_match(si, pattern, pattern_len, matched, matched_len, NULL);
+}
+
+/* Get the number pushed by the matched opcode at 'index' in a script */
+static bool scriptpubkey_get_number(const unsigned char *script, size_t script_len,
+                                    size_t index, int64_t *value_out)
+{
+    script_iter si;
+
+    si_init(&si, script + index, script_len - index);
+    return si_next(&si) && si_get_number(&si, value_out);
+}
+
+static bool si_is_at_end(script_iter *si)
+{
+    return !si_next(si) && !si_is_error(si);
+}
+
 static bool scriptpubkey_is_op_return(const unsigned char *bytes, size_t bytes_len)
 {
     return bytes_len && bytes[0] == OP_RETURN;
@@ -351,43 +381,51 @@ static bool scriptpubkey_is_op_return(const unsigned char *bytes, size_t bytes_l
 
 static bool scriptpubkey_is_p2pkh(const unsigned char *bytes, size_t bytes_len)
 {
-    return bytes_len == WALLY_SCRIPTPUBKEY_P2PKH_LEN &&
-           bytes[0] == OP_DUP && bytes[1] == OP_HASH160 &&
-           bytes[2] == 20 && /* HASH160 */
-           bytes[23] == OP_EQUALVERIFY &&
-           bytes[24] == OP_CHECKSIG;
+    static const uint32_t pattern[] = {
+        OP_DUP, OP_HASH160, SI_PUSH, HASH160_LEN, OP_EQUALVERIFY, OP_CHECKSIG
+    };
+    script_iter si;
+
+    return scriptpubkey_match(&si, bytes, bytes_len, pattern, NUM_ELEMS(pattern), NULL, 0) &&
+           si_is_at_end(&si);
 }
 
 static bool scriptpubkey_is_p2sh(const unsigned char *bytes, size_t bytes_len)
 {
-    return bytes_len == WALLY_SCRIPTPUBKEY_P2SH_LEN &&
-           bytes[0] == OP_HASH160 &&
-           bytes[1] == 20 && /* HASH160 */
-           bytes[22] == OP_EQUAL;
+    static const uint32_t pattern[] = {
+        OP_HASH160, SI_PUSH, HASH160_LEN, OP_EQUAL
+    };
+    script_iter si;
+
+    return scriptpubkey_match(&si, bytes, bytes_len, pattern, NUM_ELEMS(pattern), NULL, 0) &&
+           si_is_at_end(&si);
 }
 
 bool scriptpubkey_is_p2wpkh(const unsigned char *bytes, size_t bytes_len)
 {
-    /* Note this is called from elsewhere hence we check 'bytes' for NULL */
-    return bytes && bytes_len == WALLY_SCRIPTPUBKEY_P2WPKH_LEN &&
-           bytes[0] == OP_0 && /* Segwit v0 */
-           bytes[1] == 20; /* HASH160 */
+    static const uint32_t pattern[] = { OP_0, SI_PUSH, HASH160_LEN }; /* Segwit v0 */
+    script_iter si;
+
+    return scriptpubkey_match(&si, bytes, bytes_len, pattern, NUM_ELEMS(pattern), NULL, 0) &&
+           si_is_at_end(&si);
 }
 
 bool scriptpubkey_is_p2wsh(const unsigned char *bytes, size_t bytes_len)
 {
-    /* Note this is called from elsewhere hence we check 'bytes' for NULL */
-    return bytes && bytes_len == WALLY_SCRIPTPUBKEY_P2WSH_LEN &&
-           bytes[0] == OP_0 && /* Segwit v0 */
-           bytes[1] == 32; /* SHA256 */
+    static const uint32_t pattern[] = { OP_0, SI_PUSH, SHA256_LEN }; /* Segwit v0 */
+    script_iter si;
+
+    return scriptpubkey_match(&si, bytes, bytes_len, pattern, NUM_ELEMS(pattern), NULL, 0) &&
+           si_is_at_end(&si);
 }
 
 bool scriptpubkey_is_p2tr(const unsigned char *bytes, size_t bytes_len)
 {
-    /* Note this is called from elsewhere hence we check 'bytes' for NULL */
-    return bytes && bytes_len == WALLY_SCRIPTPUBKEY_P2TR_LEN &&
-           bytes[0] == OP_1 && /* Segwit v1 */
-           bytes[1] == 32; /* X-ONLY-PUBKEY */
+    static const uint32_t pattern[] = { OP_1, SI_PUSH, SHA256_LEN }; /* Segwit v1 */
+    script_iter si;
+
+    return scriptpubkey_match(&si, bytes, bytes_len, pattern, NUM_ELEMS(pattern), NULL, 0) &&
+           si_is_at_end(&si);
 }
 
 bool scriptpubkey_is_witness_program(const unsigned char *bytes, size_t bytes_len,
@@ -409,57 +447,49 @@ bool scriptpubkey_is_witness_program(const unsigned char *bytes, size_t bytes_le
 
 static bool scriptpubkey_is_multisig(const unsigned char *bytes, size_t bytes_len)
 {
-    const size_t min_1of1_len = 1 + 1 + 33 + 1 + 1; /* OP_1 [pubkey] OP_1 OP_CHECKMULTISIG */
-    size_t i, threshold, n_pushes;
+    /* OP_M <pubkey> [<pubkey> ..] OP_N OP_CHECKMULTISIG, where M <= N */
+    static const uint32_t pk_compressed[] = { SI_PUBKEY, EC_PUBLIC_KEY_LEN };
+    static const uint32_t pk_uncompressed[] = { SI_PUBKEY, EC_PUBLIC_KEY_UNCOMPRESSED_LEN };
+    script_iter si;
+    size_t n_keys, threshold, n_pushes;
 
-    if (bytes_len < min_1of1_len ||
-        !script_is_op_n(bytes[0], false, &threshold) ||
-        bytes[bytes_len - 1] != OP_CHECKMULTISIG ||
-        !script_is_op_n(bytes[bytes_len - 2], false, &n_pushes) ||
-        threshold > n_pushes)
+    si_init(&si, bytes, bytes_len);
+    if (!si_next(&si) || !script_is_op_n(si.opcode, false, &threshold))
         return false;
 
-    ++bytes;
-    --bytes_len;
-    for (i = 0; i < n_pushes; ++i) {
-        size_t n_op, n_push;
-        if (get_push_size(bytes, bytes_len, true, &n_op) != WALLY_OK ||
-            get_push_size(bytes, bytes_len, false, &n_push) != WALLY_OK ||
-            !is_pk_len(n_push) || bytes_len < n_op + n_push + 2)
-            return false;
-        bytes += n_op + n_push;
-        bytes_len -= n_op + n_push;
+    for (n_keys = 0; si_next(&si); ++n_keys) {
+        if (!si_match(&si, pk_compressed, NUM_ELEMS(pk_compressed), NULL, 0, NULL) &&
+            !si_match(&si, pk_uncompressed, NUM_ELEMS(pk_uncompressed), NULL, 0, NULL))
+            break; /* Not another pubkey */
     }
-    return bytes_len == 2;
+    if (si_is_error(&si) || !n_keys || !script_is_op_n(si.opcode, false, &n_pushes) ||
+        n_pushes != n_keys || threshold > n_pushes)
+        return false;
+    return si_next(&si) && si.opcode == OP_CHECKMULTISIG && si_is_at_end(&si);
 }
 
 static bool scriptpubkey_is_csv_2of2_then_1(const unsigned char *bytes, size_t bytes_len,
                                             uint32_t* csv_blocks)
 {
-    const size_t min_len = 9 + 2 * (EC_PUBLIC_KEY_LEN + 1) + 2;
+    static const uint32_t pattern[] = {
+        OP_DEPTH, OP_1SUB, OP_IF,
+        SI_PUBKEY, EC_PUBLIC_KEY_LEN,
+        OP_CHECKSIGVERIFY, OP_ELSE,
+        SI_NUMBER, CSV_BLOCKS_MIN, CSV_BLOCKS_MAX,
+        OP_CHECKSEQUENCEVERIFY, OP_DROP, OP_ENDIF,
+        SI_PUBKEY, EC_PUBLIC_KEY_LEN,
+        OP_CHECKSIG
+    };
+    script_iter si;
+    enum { MATCHED_LEN = 12, BLOCKS_IDX = 6 };
+    size_t matched[MATCHED_LEN];
     int64_t blocks;
 
     *csv_blocks = 0;
-    if (bytes_len < min_len || bytes_len > min_len + 2)
-        return false;
-    if (bytes[0] != OP_DEPTH || bytes[1] != OP_1SUB ||
-        bytes[2] != OP_IF || bytes[3] != EC_PUBLIC_KEY_LEN ||
-        bytes[EC_PUBLIC_KEY_LEN + 4] != OP_CHECKSIGVERIFY ||
-        bytes[EC_PUBLIC_KEY_LEN + 5] != OP_ELSE)
-        return false;
-    bytes += EC_PUBLIC_KEY_LEN + 6;
-    bytes_len -= EC_PUBLIC_KEY_LEN + 6;
-    if (scriptint_from_bytes(bytes, bytes_len, &blocks) != WALLY_OK)
-        return false;
-    if (blocks < 17 || blocks > 65535)
-        return false;
-    bytes_len -= bytes[0] + 1;
-    bytes += bytes[0] + 1;
-    if (bytes_len != 3 + (EC_PUBLIC_KEY_LEN + 1) + 1)
-        return false;
-    if (bytes[0] != OP_CHECKSEQUENCEVERIFY || bytes[1] != OP_DROP ||
-        bytes[2] != OP_ENDIF || bytes[3] != EC_PUBLIC_KEY_LEN ||
-        bytes[EC_PUBLIC_KEY_LEN + 4] != OP_CHECKSIG)
+    if (!scriptpubkey_match(&si, bytes, bytes_len, pattern, NUM_ELEMS(pattern),
+                            matched, MATCHED_LEN) ||
+        !si_is_at_end(&si) ||
+        !scriptpubkey_get_number(bytes, bytes_len, matched[BLOCKS_IDX], &blocks))
         return false;
     *csv_blocks = (uint32_t)blocks;
     return true;
@@ -468,29 +498,24 @@ static bool scriptpubkey_is_csv_2of2_then_1(const unsigned char *bytes, size_t b
 static bool scriptpubkey_is_csv_2of2_then_1_opt(const unsigned char *bytes, size_t bytes_len,
                                                 uint32_t* csv_blocks)
 {
-    const size_t min_len = 6 + 2 * (EC_PUBLIC_KEY_LEN + 1) + 2;
+    static const uint32_t pattern[] = {
+        SI_PUBKEY, EC_PUBLIC_KEY_LEN,
+        OP_CHECKSIGVERIFY,
+        SI_PUBKEY, EC_PUBLIC_KEY_LEN,
+        OP_CHECKSIG, OP_IFDUP, OP_NOTIF,
+        SI_NUMBER, CSV_BLOCKS_MIN, CSV_BLOCKS_MAX,
+        OP_CHECKSEQUENCEVERIFY, OP_ENDIF
+    };
+    enum { MATCHED_LEN = 9, BLOCKS_IDX = 6 };
+    script_iter si;
+    size_t matched[MATCHED_LEN];
     int64_t blocks;
 
     *csv_blocks = 0;
-    if (bytes_len < min_len || bytes_len > min_len + 2)
-        return false;
-    if (bytes[0] != EC_PUBLIC_KEY_LEN ||
-        bytes[EC_PUBLIC_KEY_LEN + 1] != OP_CHECKSIGVERIFY ||
-        bytes[EC_PUBLIC_KEY_LEN + 2] != EC_PUBLIC_KEY_LEN)
-        return false;
-    bytes += EC_PUBLIC_KEY_LEN * 2 + 3;
-    bytes_len -= EC_PUBLIC_KEY_LEN * 2 + 3;
-    if (bytes[0] != OP_CHECKSIG || bytes[1] != OP_IFDUP || bytes[2] != OP_NOTIF)
-        return false;
-    bytes += 3;
-    bytes_len -= 3;
-    if (scriptint_from_bytes(bytes, bytes_len, &blocks) != WALLY_OK)
-        return false;
-    if (blocks < 17 || blocks > 65535)
-        return false;
-    bytes_len -= bytes[0] + 1;
-    bytes += bytes[0] + 1;
-    if (bytes_len != 2 || bytes[0] != OP_CHECKSEQUENCEVERIFY || bytes[1] != OP_ENDIF)
+    if (!scriptpubkey_match(&si, bytes, bytes_len, pattern, NUM_ELEMS(pattern),
+                            matched, MATCHED_LEN) ||
+        !si_is_at_end(&si) ||
+        !scriptpubkey_get_number(bytes, bytes_len, matched[BLOCKS_IDX], &blocks))
         return false;
     *csv_blocks = (uint32_t)blocks;
     return true;
