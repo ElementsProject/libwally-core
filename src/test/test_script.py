@@ -26,17 +26,37 @@ SCRIPTPUBKEY_P2TR_LEN = 34
 HASH160_LEN = 20
 SCRIPTSIG_P2PKH_MAX_LEN = 140
 
+def make_pubkeys(num):
+    """Create a list of 'num' valid compressed public keys as hex strings"""
+    pub, pub_len = make_cbuffer('00' * 33)
+    keys = []
+    for i in range(1, num + 1):
+        priv, priv_len = make_cbuffer('%064x' % i)
+        assert wally_ec_public_key_from_private_key(priv, priv_len, pub, pub_len) == WALLY_OK
+        keys.append(h(pub).decode())
+    return keys
+
+def key_pushes(keys):
+    """Return the public keys in 'keys' as a series of script pushes"""
+    return ''.join('21' + key for key in keys)
+
 PK, PK_LEN = make_cbuffer('02' * 33) # Fake compressed pubkey
 PKU, PKU_LEN = make_cbuffer('11' * 65) # Fake uncompressed pubkey
 PKX, PKX_LEN = make_cbuffer('02' * 32) # Fake x-only pubkey
 SH, SH_LEN = make_cbuffer('11' * 20)  # Fake script hash
-MPK_2, MPK_2_LEN = make_cbuffer('11' * 33 * 2) # Fake multiple (2) pubkeys
-MPK_3, MPK_3_LEN =  make_cbuffer('11' * 33 * 3) # Fake multiple (3) pubkeys
-SPK, SPK_LEN =  make_cbuffer('01'*33 + '10'*33 + '11'*33) # Fake multiple (3) sorted pubkeys
-RPK, _ =  make_cbuffer('11'*33 + '10'*33 + '01'*33) # Fake multiple (3) sorted pubkeys, in reverse order
-SPK_KEY_PUSH = '21'+'01'*33 + '21'+'10'*33 + '21'+'11'*33
-MPK_15, MPK_15_LEN = make_cbuffer('11' * 33 * 15) # Fake multiple (15) pubkeys
-MPK_16, MPK_16_LEN = make_cbuffer('11' * 33 * 16) # Fake multiple (16) pubkeys
+# Multisig and CSV scriptPubKeys must contain valid public keys, so use real
+# ones generated from the private keys 1, 2, 3 .. here
+PK_2 = make_pubkeys(2)
+PK_3 = make_pubkeys(3)
+PK_15 = make_pubkeys(15)
+PK_16 = make_pubkeys(16)
+MPK_2, MPK_2_LEN = make_cbuffer(''.join(PK_2)) # Multiple (2) pubkeys
+MPK_3, MPK_3_LEN =  make_cbuffer(''.join(PK_3)) # Multiple (3) pubkeys
+SPK, SPK_LEN =  make_cbuffer(''.join(PK_3)) # Multiple (3) sorted pubkeys
+RPK, _ =  make_cbuffer(''.join(reversed(PK_3))) # The same pubkeys, in reverse order
+SPK_KEY_PUSH = key_pushes(PK_3)
+MPK_15, MPK_15_LEN = make_cbuffer(''.join(PK_15)) # Multiple (15) pubkeys
+MPK_16, MPK_16_LEN = make_cbuffer(''.join(PK_16)) # Multiple (16) pubkeys
 
 SIG, SIG_LEN = make_cbuffer('11' * 64) # Fake signature
 SIG_LARGE, SIG_LARGE_LEN = make_cbuffer('ff' * 64) # Fake out of range signature
@@ -64,6 +84,16 @@ class ScriptTests(unittest.TestCase):
             [ '5120' + ('33' * 32), SCRIPT_TYPE_P2TR ],
         ]
         for script_hex, expected_type in segwit_cases:
+            script, script_len = make_cbuffer(script_hex)
+            ret, typ = wally_scriptpubkey_get_type(script, script_len)
+            self.assertEqual((ret, typ), (WALLY_OK, expected_type))
+
+        # Multisig scripts must contain valid public keys
+        multisig_cases = [
+            [ '51' + key_pushes(PK_2[:1]) + '51ae', SCRIPT_TYPE_MULTISIG ], # 1of1
+            [ '5121' + '11' * 33 + '51ae', SCRIPT_TYPE_UNKNOWN ], # Not a pubkey
+        ]
+        for script_hex, expected_type in multisig_cases:
             script, script_len = make_cbuffer(script_hex)
             ret, typ = wally_scriptpubkey_get_type(script, script_len)
             self.assertEqual((ret, typ), (WALLY_OK, expected_type))
@@ -228,13 +258,13 @@ class ScriptTests(unittest.TestCase):
         # Valid cases
         out, out_len = make_cbuffer('00' * 33 * 16)
         valid_args = [
-            [(MPK_2, MPK_2_LEN,    1, 0, out, out_len), '51'+('21'+'11'*33)*2+'52ae'],  # 1of2
-            [(MPK_2, MPK_2_LEN,    2, 0, out, out_len), '52'+('21'+'11'*33)*2+'52ae'],  # 2of2
-            [(MPK_3, MPK_3_LEN,    1, 0, out, out_len), '51'+('21'+'11'*33)*3+'53ae'],  # 1of3
-            [(MPK_3, MPK_3_LEN,    2, 0, out, out_len), '52'+('21'+'11'*33)*3+'53ae'],  # 2of3
-            [(MPK_3, MPK_3_LEN,    3, 0, out, out_len), '53'+('21'+'11'*33)*3+'53ae'],  # 3of3
-            [(MPK_15, MPK_15_LEN,  1, 0, out, out_len), '51'+('21'+'11'*33)*15+'5fae'], # 1of15
-            [(MPK_15, MPK_15_LEN, 15, 0, out, out_len), '5f'+('21'+'11'*33)*15+'5fae'], # 15of15
+            [(MPK_2, MPK_2_LEN,    1, 0, out, out_len), '51'+key_pushes(PK_2)+'52ae'],  # 1of2
+            [(MPK_2, MPK_2_LEN,    2, 0, out, out_len), '52'+key_pushes(PK_2)+'52ae'],  # 2of2
+            [(MPK_3, MPK_3_LEN,    1, 0, out, out_len), '51'+key_pushes(PK_3)+'53ae'],  # 1of3
+            [(MPK_3, MPK_3_LEN,    2, 0, out, out_len), '52'+key_pushes(PK_3)+'53ae'],  # 2of3
+            [(MPK_3, MPK_3_LEN,    3, 0, out, out_len), '53'+key_pushes(PK_3)+'53ae'],  # 3of3
+            [(MPK_15, MPK_15_LEN,  1, 0, out, out_len), '51'+key_pushes(PK_15)+'5fae'], # 1of15
+            [(MPK_15, MPK_15_LEN, 15, 0, out, out_len), '5f'+key_pushes(PK_15)+'5fae'], # 15of15
             # 1of3 sorted
             [(SPK, SPK_LEN, 1, 0, out, out_len), '51'+ SPK_KEY_PUSH + '53ae'],
             # 1of3 sorted (SCRIPT_MULTISIG_SORTED should have no effect)
@@ -260,9 +290,9 @@ class ScriptTests(unittest.TestCase):
 
     def test_scriptpubkey_csv_2of2_then_1_from_bytes(self):
         """Tests for creating csv 2of2 then 1 scriptPubKeys"""
-        pk = '21' + '11'*33
-        make_csv = lambda b: '748c63' + pk + 'ad67' + b + 'b27568' + pk + 'ac'
-        make_opt = lambda b: pk + 'ad' + pk + 'ac7364' + b + 'b268'
+        pk_1, pk_2 = '21' + PK_2[0], '21' + PK_2[1]
+        make_csv = lambda b: '748c63' + pk_1 + 'ad67' + b + 'b27568' + pk_2 + 'ac'
+        make_opt = lambda b: pk_2 + 'ad' + pk_1 + 'ac7364' + b + 'b268'
 
         # Invalid args
         out, out_len = make_cbuffer('00' * 33 * 3)
