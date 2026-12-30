@@ -47,45 +47,56 @@ static ms_satisfaction satisfaction_oom(ms_satisfaction *a, ms_satisfaction *b)
     return result;
 }
 
-static size_t witness_weight(uint32_t kind,
-                             const struct wally_tx_witness_stack *w)
+/* Witness weights are capped below MS_WEIGHT_NONE, so that the difference
+ * of two weights always fits in an int32_t. */
+#define MS_WEIGHT_NONE  0x3fffffff           /* Not a witness stack */
+#define MS_WEIGHT_LIMIT (MS_WEIGHT_NONE - 1) /* Saturated weight */
+/* Delta sentinels, outside the range of any real weight difference */
+#define MS_WEIGHT_MIN   INT32_MIN /* Dissat is unavailable/impossible */
+#define MS_WEIGHT_MAX   INT32_MAX /* Sat is unavailable/impossible */
+
+static int32_t witness_weight(uint32_t kind,
+                              const struct wally_tx_witness_stack *w)
 {
-    size_t total = 0;
+    int32_t total = 0;
     size_t i;
 
     if (kind != MS_WITNESS_STACK)
-        return SIZE_MAX;
+        return MS_WEIGHT_NONE;
     for (i = 0; i < w->num_items; i++) {
-        size_t item = w->items[i].witness_len;
-        /* Saturate at SIZE_MAX-1 so SIZE_MAX stays the non-stack sentinel. */
-        if (item >= SIZE_MAX - 1 || total >= SIZE_MAX - 1 - item)
-            return SIZE_MAX - 1;
-        total += item + 1;
+        const size_t item = w->items[i].witness_len;
+        /* Saturate at MS_WEIGHT_LIMIT so MS_WEIGHT_NONE stays the
+         * non-stack sentinel. */
+        if (item >= MS_WEIGHT_LIMIT || (size_t)total >= MS_WEIGHT_LIMIT - item)
+            return MS_WEIGHT_LIMIT;
+        total += (int32_t)item + 1;
     }
     return total;
 }
 
 /* Weight delta (sat - dissat) for sorting thresh candidates.
- * Returns INT64_MAX when sat is unavailable/impossible (avoid choosing).
- * Returns INT64_MIN when dissat is unavailable/impossible (prefer choosing). */
-static int64_t thresh_weight_delta(const ms_satisfaction *sat, const ms_satisfaction *dsat)
+ * Returns MS_WEIGHT_MAX when sat is unavailable/impossible (avoid choosing).
+ * Returns MS_WEIGHT_MIN when dissat is unavailable/impossible (prefer
+ * choosing). Both sentinels are outside the range of a real difference,
+ * which is limited to +/- MS_WEIGHT_NONE. */
+static int32_t thresh_weight_delta(const ms_satisfaction *sat, const ms_satisfaction *dsat)
 {
     if (sat->witness_kind == MS_WITNESS_IMPOSSIBLE ||
         sat->witness_kind == MS_WITNESS_UNAVAILABLE)
-        return INT64_MAX;
+        return MS_WEIGHT_MAX;
     if (dsat->witness_kind == MS_WITNESS_IMPOSSIBLE ||
         dsat->witness_kind == MS_WITNESS_UNAVAILABLE)
-        return INT64_MIN;
-    return (int64_t)witness_weight(sat->witness_kind, &sat->witness) -
-           (int64_t)witness_weight(dsat->witness_kind, &dsat->witness);
+        return MS_WEIGHT_MIN;
+    return witness_weight(sat->witness_kind, &sat->witness) -
+           witness_weight(dsat->witness_kind, &dsat->witness);
 }
 
 /* Precomputed sort key for a single thresh element. The key depends only on
  * the element, so it can be computed once instead of in the O(n^2) sort. */
 struct thresh_key {
-    int imp;        /* sat is impossible (sorts last) */
-    int has_sig;    /* sat carries a signature (sorts after sig-less) */
-    int64_t delta;  /* weight(sat) - weight(dissat) */
+    int32_t delta;  /* weight(sat) - weight(dissat) */
+    char imp;       /* sat is impossible (sorts last) */
+    char has_sig;   /* sat carries a signature (sorts after sig-less) */
 };
 
 static struct thresh_key thresh_make_key(const ms_satisfaction *sat,
@@ -711,8 +722,8 @@ static uint32_t multisig_select_k(ms_satisfaction *sats, size_t child_n, size_t 
         /* Sort avail[] by witness weight ascending, keep k lightest */
         for (size_t i = 1; i < navail; i++) {
             size_t tmp = avail[i], j = i;
-            size_t tmp_w = witness_weight(sats[tmp].witness_kind,
-                                          &sats[tmp].witness);
+            int32_t tmp_w = witness_weight(sats[tmp].witness_kind,
+                                           &sats[tmp].witness);
             while (j > 0 &&
                    witness_weight(sats[avail[j - 1]].witness_kind,
                                   &sats[avail[j - 1]].witness) > tmp_w) {
