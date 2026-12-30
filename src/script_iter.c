@@ -26,6 +26,14 @@ static bool si_set_error(script_iter *si)
     return false;
 }
 
+/* Get the size of a push opcode and its length bytes */
+static size_t si_get_push_len(unsigned char opcode)
+{
+    if (opcode < OP_PUSHDATA1)
+        return 1; /* Direct push of the opcode's value */
+    return opcode == OP_PUSHDATA1 ? 2 : opcode == OP_PUSHDATA2 ? 3 : 5;
+}
+
 bool si_next(script_iter *si)
 {
     size_t len_bytes = 0, push_len = 0, i;
@@ -42,7 +50,7 @@ bool si_next(script_iter *si)
     if (si->opcode < OP_PUSHDATA1)
         push_len = si->opcode;
     else
-        len_bytes = si->opcode == OP_PUSHDATA1 ? 1 : si->opcode == OP_PUSHDATA2 ? 2 : 4;
+        len_bytes = si_get_push_len(si->opcode) - 1;
 
     if (len_bytes > si->script_len - si->next)
         return si_set_error(si); /* Truncated push length */
@@ -119,8 +127,16 @@ bool si_get_number(const script_iter *si, int64_t *value_out)
     return true;
 }
 
+/* Get the position of the current opcode in the script */
+static size_t si_get_opcode_index(const script_iter *si)
+{
+    const size_t op_len = si_is_push(si) ? si_get_push_len(si->opcode) : 1;
+
+    return si->next - op_len - si->data_len;
+}
+
 bool si_match(script_iter *si, const uint32_t *pattern, size_t pattern_len,
-              script_iter *matched, size_t matched_len, size_t *written)
+              size_t *matched, size_t matched_len, size_t *written)
 {
     script_iter s = *si;
     size_t i = 0, num_matched = 0;
@@ -149,7 +165,7 @@ bool si_match(script_iter *si, const uint32_t *pattern, size_t pattern_len,
         if (matched) {
             if (num_matched >= matched_len)
                 return false; /* 'matched' has no room for this opcode */
-            matched[num_matched++] = s;
+            matched[num_matched++] = si_get_opcode_index(&s);
         }
         if (i < pattern_len && !si_next(&s))
             return false; /* Script ended before the pattern */

@@ -56,11 +56,12 @@ bool si_get_number(const script_iter *si, int64_t *value_out) WARN_UNUSED_RESULT
 
 /* Match opcodes from the current opcode onwards against a pattern.
  * 'si' is left at the last matched opcode on success, unchanged on failure.
- * 'matched' and 'written' are ignored if NULL, otherwise they hold the iter
- * for each match. note 'written' can only be <= 'pattern_len' on return.
+ * 'matched' and 'written' are ignored if NULL, otherwise 'matched' holds the
+ * position of each matched opcode in the script and 'written' the number of
+ * matches. note 'written' can only be <= 'matched_len' on return.
  */
 bool si_match(script_iter *si, const uint32_t *pattern, size_t pattern_len,
-              script_iter *matched, size_t matched_len, size_t *written)
+              size_t *matched, size_t matched_len, size_t *written)
     WARN_UNUSED_RESULT;
 
 #ifdef __cplusplus

@@ -280,7 +280,8 @@ static bool test_match(void)
     const uint32_t too_long[] = { SI_NUMBER, 1, 1000, OP_CHECKSEQUENCEVERIFY, OP_DROP };
     const uint32_t bad_pattern[] = { OP_DUP, SI_PUSH };
     enum { PKH_OPS = 5, OLDER_OPS = 2 }; /* match length for 'pkh'/'older' */
-    script_iter si, start, matched[NUM_ELEMS(pkh)];
+    script_iter si, start, tmp;
+    size_t matched[NUM_ELEMS(pkh)];
     size_t written;
     int64_t v;
     bool ok = true;
@@ -311,16 +312,19 @@ static bool test_match(void)
     ok &= check(si_match(&si, pkh, NUM_ELEMS(pkh), NULL, 0, &written) && !written,
                 "match: NULL matched");
     ok &= check(si.opcode == OP_CHECKSIG, "match: NULL matched still matches");
-    /* Rewind and match again, recording the state of each matched opcode */
+    /* Rewind and match again, recording the position of each matched opcode */
     si = start;
-    memset(matched, 0, sizeof(matched));
+    memset(matched, 0xff, sizeof(matched));
     written = NUM_ELEMS(matched);
     ok &= check(si_match(&si, pkh, NUM_ELEMS(pkh), matched, PKH_OPS, &written) &&
                 written == PKH_OPS, "match: pkh");
     ok &= check(si.opcode == OP_CHECKSIG, "match: left at last opcode");
-    ok &= check(matched[2].data_len == 20 && matched[2].data == script + 3,
+    /* The pushed hash is the third matched opcode, at the start of the push */
+    si_init(&tmp, script + matched[2], sizeof(script) - matched[2]);
+    ok &= check(matched[2] == 2 && si_next(&tmp) &&
+                tmp.data_len == 20 && tmp.data == script + 3,
                 "match: matched push");
-    ok &= check(matched[written].opcode == 0, "match: no entries beyond 'written'");
+    ok &= check(matched[written] == SIZE_MAX, "match: no entries beyond 'written'");
     ok &= check(si_next(&si), "match: next");
     start = si;
     ok &= check(!si_match(&si, older_range, NUM_ELEMS(older_range), NULL, 0, NULL),
@@ -328,13 +332,31 @@ static bool test_match(void)
     ok &= check(!si_match(&si, too_long, NUM_ELEMS(too_long), NULL, 0, NULL),
                 "match: script ends before pattern");
     /* 'older' has 4 pattern elements but matches only 2 opcodes */
-    memset(matched, 0, sizeof(matched));
+    memset(matched, 0xff, sizeof(matched));
     written = NUM_ELEMS(matched);
     ok &= check(si_match(&si, older, NUM_ELEMS(older), matched, NUM_ELEMS(matched),
                          &written) && written == OLDER_OPS, "match: older");
-    ok &= check(si_get_number(&matched[0], &v) && v == 144, "match: matched number");
-    ok &= check(matched[written].opcode == 0, "match: no entries beyond 'written'");
+    si_init(&tmp, script + matched[0], sizeof(script) - matched[0]);
+    ok &= check(matched[0] == 25 && si_next(&tmp) &&
+                si_get_number(&tmp, &v) && v == 144, "match: matched number");
+    ok &= check(matched[written] == SIZE_MAX, "match: no entries beyond 'written'");
     ok &= check(!si_next(&si) && !si_is_error(&si), "match: end");
+    /* Positions include the length bytes of a push opcode */
+    {
+        static const uint32_t pattern[] = { SI_PUSH, 76, OP_DROP };
+        unsigned char pushdata[79];
+        size_t at[2] = { SIZE_MAX, SIZE_MAX }; /* The pattern matches 2 opcodes */
+
+        pushdata[0] = OP_PUSHDATA1;
+        pushdata[1] = 76; /* The minimal push of 76 bytes */
+        memset(pushdata + 2, 0x11, 76);
+        pushdata[sizeof(pushdata) - 1] = OP_DROP;
+        si_init(&si, pushdata, sizeof(pushdata));
+        ok &= check(si_next(&si) &&
+                    si_match(&si, pattern, NUM_ELEMS(pattern), at, NUM_ELEMS(at), NULL) &&
+                    at[0] == 0 && at[1] == sizeof(pushdata) - 1,
+                    "match: push opcode positions");
+    }
     return ok;
 }
 
