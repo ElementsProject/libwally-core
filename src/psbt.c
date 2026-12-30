@@ -5758,7 +5758,7 @@ static int psbt_is_taproot_internal_key(const struct wally_psbt *psbt,
 
     *is_internal = false;
     ret = inp ? get_signing_script(psbt, index, &script, &script_len) : WALLY_EINVAL;
-    if (ret == WALLY_OK && !scriptpubkey_is_p2tr(script, script_len))
+    if (ret == WALLY_OK && (!script || !scriptpubkey_is_p2tr(script, script_len)))
         ret = WALLY_EINVAL;
     if (ret == WALLY_OK) {
         p = wally_map_get_integer(&inp->psbt_fields, PSBT_IN_TAP_MERKLE_ROOT);
@@ -6188,6 +6188,8 @@ static bool psbt_check_older(const ms_satisfier *stfr, uint32_t lock)
      * reaching the lock's. Bits outside the BIP-68 mask are ignored. */
     if (version < 2)
         return false;
+    if (psbt->version == PSBT_0 && !psbt->tx)
+        return false; /* A v0 psbt without a tx cannot be checked */
     seq = psbt->version == PSBT_0 ? psbt->tx->inputs[ctx->index].sequence
                                   : ctx->input->sequence;
     if (seq & disable_flag)
@@ -6205,6 +6207,9 @@ static bool psbt_check_after(const ms_satisfier *stfr, uint32_t lock)
     const struct wally_psbt *psbt = ctx->psbt;
     size_t locktime = 0;
     uint32_t seq;
+
+    if (psbt->version == PSBT_0 && !psbt->tx)
+        return false; /* A v0 psbt without a tx cannot be checked */
 
     /* OP_CHECKLOCKTIMEVERIFY (BIP-65) is only enforced when the input's
      * sequence is not final. */
@@ -8749,7 +8754,7 @@ static int musig2_get_signing_cache(
     if (ret == WALLY_OK)
         ret = get_signing_script(psbt, index, &script, &script_len);
     if (ret == WALLY_OK &&
-        (!scriptpubkey_is_p2tr(script, script_len) ||
+        (!script || !scriptpubkey_is_p2tr(script, script_len) ||
          memcmp(tweaked_pk + 1, script + 2, EC_XONLY_PUBLIC_KEY_LEN)))
         ret = WALLY_EINVAL; /* Not the key of the output being spent */
     if (ret == WALLY_OK)
