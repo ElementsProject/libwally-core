@@ -276,11 +276,14 @@ test_miniscript_decode_CFLAGS = $(TESTS_CFLAGS)
 test_miniscript_decode_LDADD = $(lib_LTLIBRARIES) @CTEST_EXTRA_STATIC@
 endif
 
+# uses internal symbolds: requires --enable-export-all.
+if EXPORT_ALL
 TESTS += test_miniscript_satisfy
 noinst_PROGRAMS += test_miniscript_satisfy
 test_miniscript_satisfy_SOURCES = ctest/test_miniscript_satisfy.c miniscript_satisfy.c miniscript_decode.c script_iter.c
 test_miniscript_satisfy_CFLAGS = $(TESTS_CFLAGS)
 test_miniscript_satisfy_LDADD = $(lib_LTLIBRARIES) @CTEST_EXTRA_STATIC@
+endif
 
 if BUILD_ELEMENTS
 TESTS += test_elements_tx
