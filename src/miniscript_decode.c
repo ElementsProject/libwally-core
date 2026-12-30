@@ -2,6 +2,7 @@
 
 #include "descriptor_int.h"
 #include "miniscript_decode.h"
+#include "pullpush.h"
 #include "script_iter.h"
 
 #include <include/wally_address.h>
@@ -770,46 +771,9 @@ static int decode_script(ms_decoder *d, uint32_t *root)
     return ret;
 }
 
-typedef struct ms_writer {
-    char *buf; /* Output buffer, or NULL to calculate the output length */
-    size_t len;
-    size_t written;
-} ms_writer;
-
-static void put(ms_writer *w, const char *str, size_t len)
-{
-    if (w->buf && w->written <= w->len && len <= w->len - w->written)
-        memcpy(w->buf + w->written, str, len);
-    w->written += len;
-}
-
-static void put_hex(ms_writer *w, const unsigned char *bytes, size_t len)
-{
-    static const char hex[] = "0123456789abcdef";
-    char c[2];
-    size_t i;
-
-    for (i = 0; i < len; ++i) {
-        c[0] = hex[bytes[i] >> 4];
-        c[1] = hex[bytes[i] & 0xf];
-        put(w, c, 2);
-    }
-}
-
-static void put_number(ms_writer *w, uint32_t v)
-{
-    char buf[10];
-    size_t i = sizeof(buf);
-
-    do {
-        buf[--i] = '0' + v % 10;
-        v /= 10;
-    } while (v);
-    put(w, buf + i, sizeof(buf) - i);
-}
-
 /* Write an expression, up to its first sub-expression (if it has any) */
-static void put_node(const ms_decoder *d, ms_writer *w, uint32_t index)
+static void put_node(const ms_decoder *d, unsigned char **cursor, size_t *max,
+                     uint32_t index)
 {
     const ms_dnode *node = d->nodes + index;
     const char *name = g_frag_names[node->frag];
@@ -818,8 +782,8 @@ static void put_node(const ms_decoder *d, ms_writer *w, uint32_t index)
 
     if (node->parent != NO_NODE && !IS_WRAPPER(node->frag) &&
         IS_WRAPPER(d->nodes[node->parent].frag))
-        put(w, ":", 1); /* End of the wrappers */
-    put(w, name, strlen(name));
+        push_u8(cursor, max, ':'); /* End of the wrappers */
+    push_bytes(cursor, max, name, strlen(name));
 
     switch (node->frag) {
     case FRAG_JUST_0:
@@ -827,63 +791,64 @@ static void put_node(const ms_decoder *d, ms_writer *w, uint32_t index)
         return;
     case FRAG_PK_K:
     case FRAG_PK:
-        put(w, "(", 1);
-        put_hex(w, d->script + node->offset, d->key_len);
+        push_u8(cursor, max, '(');
+        push_as_hex(cursor, max, d->script + node->offset, d->key_len);
         break;
     case FRAG_PK_H:
     case FRAG_PKH:
         key = d->keys->items + node->value;
-        put(w, "(", 1);
-        put_hex(w, key->key, key->key_len);
+        push_u8(cursor, max, '(');
+        push_as_hex(cursor, max, key->key, key->key_len);
         break;
     case FRAG_OLDER:
     case FRAG_AFTER:
-        put(w, "(", 1);
-        put_number(w, node->value);
+        push_u8(cursor, max, '(');
+        push_as_number(cursor, max, node->value);
         break;
     case FRAG_SHA256:
     case FRAG_HASH256:
-        put(w, "(", 1);
-        put_hex(w, d->script + node->offset, SHA256_LEN);
+        push_u8(cursor, max, '(');
+        push_as_hex(cursor, max, d->script + node->offset, SHA256_LEN);
         break;
     case FRAG_RIPEMD160:
     case FRAG_HASH160:
-        put(w, "(", 1);
-        put_hex(w, d->script + node->offset, HASH160_LEN);
+        push_u8(cursor, max, '(');
+        push_as_hex(cursor, max, d->script + node->offset, HASH160_LEN);
         break;
     case FRAG_MULTI:
     case FRAG_MULTI_A:
-        put(w, "(", 1);
-        put_number(w, node->value);
+        push_u8(cursor, max, '(');
+        push_as_number(cursor, max, node->value);
         si_init(&si, d->script + node->offset, d->script_len - node->offset);
         while (si_next(&si) && si.opcode == d->key_len) {
-            put(w, ",", 1);
-            put_hex(w, si.data, si.data_len);
+            push_u8(cursor, max, ',');
+            push_as_hex(cursor, max, si.data, si.data_len);
             if (node->frag == FRAG_MULTI_A && !si_next(&si))
                 break; /* Skip OP_CHECKSIG/OP_CHECKSIGADD */
         }
         break;
     case FRAG_THRESH:
-        put(w, "(", 1);
-        put_number(w, node->value);
-        put(w, ",", 1);
+        push_u8(cursor, max, '(');
+        push_as_number(cursor, max, node->value);
+        push_u8(cursor, max, ',');
         return;
     default:
         if (!IS_WRAPPER(node->frag))
-            put(w, "(", 1);
+            push_u8(cursor, max, '(');
         return;
     }
-    put(w, ")", 1);
+    push_u8(cursor, max, ')');
 }
 
-/* Write an expression tree, returning the length of its text */
-static size_t put_tree(const ms_decoder *d, uint32_t root, char *buf, size_t len)
+/* Write an expression tree to cursor/max, which must be NULL/0 to
+ * calculate the length of its text */
+static void put_tree(const ms_decoder *d, uint32_t root,
+                     unsigned char **cursor, size_t *max)
 {
-    ms_writer w = { buf, len, 0 };
     uint32_t node = root;
 
     for (;;) {
-        put_node(d, &w, node);
+        put_node(d, cursor, max, node);
         if (d->nodes[node].child != NO_NODE) {
             node = d->nodes[node].child;
             continue;
@@ -892,14 +857,13 @@ static size_t put_tree(const ms_decoder *d, uint32_t root, char *buf, size_t len
         while (node != root && d->nodes[node].next == NO_NODE) {
             node = d->nodes[node].parent;
             if (!IS_WRAPPER(d->nodes[node].frag))
-                put(&w, ")", 1);
+                push_u8(cursor, max, ')');
         }
         if (node == root)
             break;
-        put(&w, ",", 1);
+        push_u8(cursor, max, ',');
         node = d->nodes[node].next;
     }
-    return w.written;
 }
 
 int ms_script_to_miniscript(const unsigned char *script, size_t script_len,
@@ -911,7 +875,8 @@ int ms_script_to_miniscript(const unsigned char *script, size_t script_len,
                                           MS_DECODE_MAX_SCRIPT_LEN_SEGWIT_V0;
     ms_decoder d;
     uint32_t root;
-    size_t len;
+    unsigned char *cursor = NULL;
+    size_t len, max = 0;
     int ret;
 
     if (output)
@@ -929,15 +894,22 @@ int ms_script_to_miniscript(const unsigned char *script, size_t script_len,
 
     ret = decode_script(&d, &root);
     if (ret == WALLY_OK) {
-        len = put_tree(&d, root, NULL, 0);
-        if (!(*output = wally_malloc(len + 1)))
+        put_tree(&d, root, &cursor, &max); /* Calculate the output length */
+        len = max;
+        if (!(*output = wally_malloc(len + 1))) {
             ret = WALLY_ENOMEM;
-        else if (put_tree(&d, root, *output, len) != len) {
-            wally_free(*output);
-            *output = NULL;
-            ret = WALLY_ERROR; /* Should not happen */
-        } else
-            (*output)[len] = '\0';
+        } else {
+            cursor = (unsigned char *) *output;
+            max = len;
+            put_tree(&d, root, &cursor, &max);
+            if (!cursor || max) { /* The output did not fit */
+                wally_free(*output);
+                *output = NULL;
+                ret = WALLY_ERROR; /* Should not happen */
+            } else {
+                (*output)[len] = '\0';
+            }
+        }
     }
     if (d.nodes)
         wally_free(d.nodes);
