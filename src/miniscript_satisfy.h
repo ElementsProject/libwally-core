@@ -60,9 +60,25 @@ typedef struct ms_satisfier_t {
     void *user_data;
 } ms_satisfier;
 
-/* Satisfy and dissatisfy a parsed miniscript expression. The keys of the
- * expression must be public keys (as decoded by ms_descriptor_from_script):
- * keys of other kinds are treated as having no signature available. */
+/*
+ * Compute both satisfaction and dissatisfaction for the miniscript expression
+ * 'node'. The keys of the expression must be public keys as decoded by
+ * ms_descriptor_from_script: keys of other kinds are treated as having no
+ * signature available.
+ *
+ * The traversal is iterative (post-order), mirroring
+ * rust-miniscript::Satisfaction::sat_dissat.
+ *
+ * When 'malleable' is false the returned satisfaction is non-malleable: a
+ * third party cannot replace it with a strictly lighter witness.
+ * When 'malleable' is true the cheapest witness is returned regardless of
+ * malleability.
+ *
+ * If an allocation fails, every result computed from the failed
+ * allocation (including either output) is set to MS_WITNESS_OOM,
+ * rather than treating the affected sub-expression as impossible and
+ * returning a different satisfaction.
+ */
 void ms_satisfy_node(const ms_node *node, const ms_satisfier *stfr,
                      bool malleable,
                      ms_satisfaction *sat_out, ms_satisfaction *dissat_out);
