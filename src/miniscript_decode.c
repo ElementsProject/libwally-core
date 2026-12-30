@@ -15,7 +15,7 @@
  *
  * The script is iterated forwards, building a tree of the expressions found,
  * which is then printed as text. This decodes scripts as Bitcoin Core's
- * DecodeScript() does (which iterates backwards):
+ * DecodeScript() (which iterates backwards) does:
  *
  * - Expressions, e.g. "<key>" or "<n> OP_CHECKSEQUENCEVERIFY", are added
  *   as items to the current scope.
@@ -772,8 +772,8 @@ static int decode_script(ms_decoder *d, uint32_t *root)
 }
 
 /* Write an expression, up to its first sub-expression (if it has any) */
-static void put_node(const ms_decoder *d, unsigned char **cursor, size_t *max,
-                     uint32_t index)
+static void push_node(const ms_decoder *d, unsigned char **cursor, size_t *max,
+                      uint32_t index)
 {
     const ms_dnode *node = d->nodes + index;
     const char *name = g_frag_names[node->frag];
@@ -840,15 +840,14 @@ static void put_node(const ms_decoder *d, unsigned char **cursor, size_t *max,
     push_u8(cursor, max, ')');
 }
 
-/* Write an expression tree to cursor/max, which must be NULL/0 to
- * calculate the length of its text */
-static void put_tree(const ms_decoder *d, uint32_t root,
-                     unsigned char **cursor, size_t *max)
+/* Write an expression tree */
+static void push_tree(const ms_decoder *d, uint32_t root,
+                      unsigned char **cursor, size_t *max)
 {
     uint32_t node = root;
 
     for (;;) {
-        put_node(d, cursor, max, node);
+        push_node(d, cursor, max, node);
         if (d->nodes[node].child != NO_NODE) {
             node = d->nodes[node].child;
             continue;
@@ -894,14 +893,14 @@ int ms_script_to_miniscript(const unsigned char *script, size_t script_len,
 
     ret = decode_script(&d, &root);
     if (ret == WALLY_OK) {
-        put_tree(&d, root, &cursor, &max); /* Calculate the output length */
+        push_tree(&d, root, &cursor, &max); /* Calculate the output length */
         len = max;
         if (!(*output = wally_malloc(len + 1))) {
             ret = WALLY_ENOMEM;
         } else {
             cursor = (unsigned char *) *output;
             max = len;
-            put_tree(&d, root, &cursor, &max);
+            push_tree(&d, root, &cursor, &max);
             if (!cursor || max) { /* The output did not fit */
                 wally_free(*output);
                 *output = NULL;
