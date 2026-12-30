@@ -40,9 +40,9 @@ static void ms_witness_free(ms_witness *w)
 static void ms_satisfaction_init(ms_satisfaction *s, uint32_t witness_kind)
 {
     ms_witness_init(&s->witness, witness_kind);
-    s->has_sig = false;
     s->absolute_timelock = 0;
     s->relative_timelock = 0;
+    s->has_sig = false;
 }
 
 void ms_satisfaction_free(ms_satisfaction *s)
@@ -222,9 +222,9 @@ static ms_satisfaction ms_satisfaction_clone(const ms_satisfaction *src)
 {
     ms_satisfaction result;
     ms_satisfaction_init(&result, src->witness.kind);
-    result.has_sig = src->has_sig;
     result.absolute_timelock = src->absolute_timelock;
     result.relative_timelock = src->relative_timelock;
+    result.has_sig = src->has_sig;
 
     if (src->witness.kind != MS_WITNESS_STACK || !src->witness.num_items)
         return result;

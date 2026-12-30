@@ -27,9 +27,9 @@ typedef struct ms_witness_t {
 
 typedef struct ms_satisfaction_t {
     ms_witness witness;
-    bool       has_sig;           /* true if satisfaction contains a signature */
     uint32_t   absolute_timelock; /* 0 = absent */
     uint32_t   relative_timelock; /* 0 = absent */
+    bool       has_sig;           /* true if satisfaction contains a signature */
 } ms_satisfaction;
 
 void ms_satisfaction_free(ms_satisfaction *s);
