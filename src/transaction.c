@@ -190,8 +190,8 @@ int wally_tx_witness_stack_init_alloc(size_t allocation_len,
                                        MAX_WITNESS_ITEMS_ALLOC, output);
 }
 
-static int tx_witness_stack_free(struct wally_tx_witness_stack *stack,
-                                 bool free_parent)
+int tx_witness_stack_free(struct wally_tx_witness_stack *stack,
+                          bool free_parent)
 {
     size_t i;
 

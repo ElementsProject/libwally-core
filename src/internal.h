@@ -172,6 +172,10 @@ WALLY_INTERNAL_API int tx_witness_stack_init_alloc(size_t allocation_len,
                                                    size_t max_allocation_len,
                                                    struct wally_tx_witness_stack **output);
 
+/* Free the items of a witness stack, and the stack itself if free_parent */
+WALLY_INTERNAL_API int tx_witness_stack_free(struct wally_tx_witness_stack *stack,
+                                             bool free_parent);
+
 /* Absolute maximum number of inputs and outputs for BTC.
  * Liquid numbers are smaller; we use the upper limit */
 #define TX_MAX_INPUTS (TX_MAX_INPUTS_ALLOC * 10)
