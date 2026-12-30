@@ -113,10 +113,10 @@ static bool witness_is(const ms_satisfaction *s, const char *expected, bool is_t
     const char *p = expected;
 
     if (!strcmp(expected, "IMPOSSIBLE"))
-        return s->witness.kind == MS_WITNESS_IMPOSSIBLE;
+        return s->witness_kind == MS_WITNESS_IMPOSSIBLE;
     if (!strcmp(expected, "UNAVAILABLE"))
-        return s->witness.kind == MS_WITNESS_UNAVAILABLE;
-    if (s->witness.kind != MS_WITNESS_STACK)
+        return s->witness_kind == MS_WITNESS_UNAVAILABLE;
+    if (s->witness_kind != MS_WITNESS_STACK)
         return false;
 
     while (*p) {
@@ -138,8 +138,8 @@ static bool witness_is(const ms_satisfaction *s, const char *expected, bool is_t
         } else if (wally_hex_to_bytes(token, item, sizeof(item), &item_len) != WALLY_OK)
             return false;
 
-        if (i >= s->witness.num_items || s->witness.items[i].data_len != item_len ||
-            (item_len && memcmp(s->witness.items[i].data, item, item_len)))
+        if (i >= s->witness.num_items || s->witness.items[i].witness_len != item_len ||
+            (item_len && memcmp(s->witness.items[i].witness, item, item_len)))
             return false;
         ++i;
     }
@@ -275,7 +275,7 @@ static bool test_satisfy(void)
         ms_satisfy_node(d->top_node, cases[i].sigs == NO_SATISFIER ? NULL : &stfr,
                         cases[i].malleable, &sat, &dissat);
         if (!witness_is(&sat, cases[i].sat, is_tapscript) ||
-            (sat.witness.kind == MS_WITNESS_STACK &&
+            (sat.witness_kind == MS_WITNESS_STACK &&
              (sat.has_sig != !!strchr(cases[i].sat, 'S') ||
               sat.relative_timelock != cases[i].sat_older ||
               sat.absolute_timelock != cases[i].sat_after))) {

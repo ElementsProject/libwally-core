@@ -3,6 +3,8 @@
 
 #include "descriptor_int.h"
 
+#include <include/wally_transaction.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -13,23 +15,12 @@ extern "C" {
 #define MS_WITNESS_STACK        2u  /* Stack data available */
 #define MS_WITNESS_OOM          3u  /* An allocation failed: no result */
 
-typedef struct ms_witness_item_t {
-    unsigned char *data;
-    size_t         data_len;
-} ms_witness_item;
-
-typedef struct ms_witness_t {
-    uint32_t         kind;                 /* MS_WITNESS_* constant */
-    ms_witness_item *items;
-    size_t           num_items;
-    size_t           items_allocation_len; /* allocated capacity */
-} ms_witness;
-
 typedef struct ms_satisfaction_t {
-    ms_witness witness;
-    uint32_t   absolute_timelock; /* 0 = absent */
-    uint32_t   relative_timelock; /* 0 = absent */
-    bool       has_sig;           /* true if satisfaction contains a signature */
+    struct wally_tx_witness_stack witness; /* Satisfaction stack items */
+    uint32_t witness_kind;                 /* MS_WITNESS_* constant */
+    uint32_t absolute_timelock; /* 0 = absent */
+    uint32_t relative_timelock; /* 0 = absent */
+    bool     has_sig;           /* true if satisfaction contains a signature */
 } ms_satisfaction;
 
 void ms_satisfaction_free(ms_satisfaction *s);

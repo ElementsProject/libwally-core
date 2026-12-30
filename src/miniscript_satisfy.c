@@ -18,37 +18,16 @@ static void ms_clear(void *p, size_t len)
         wally_bzero(p, len);
 }
 
-static void ms_witness_init(ms_witness *w, uint32_t kind)
-{
-    memset(w, 0, sizeof(*w));
-    w->kind = kind;
-}
-
-static void ms_witness_free(ms_witness *w)
-{
-    if (w) {
-        for (size_t i = 0; i < w->num_items; i++) {
-            /* Witness data can hold signatures/preimages: clear before freeing */
-            ms_clear(w->items[i].data, w->items[i].data_len);
-            wally_free(w->items[i].data);
-        }
-        wally_free(w->items);
-        ms_clear(w, sizeof(*w));
-    }
-}
-
 static void ms_satisfaction_init(ms_satisfaction *s, uint32_t witness_kind)
 {
-    ms_witness_init(&s->witness, witness_kind);
-    s->absolute_timelock = 0;
-    s->relative_timelock = 0;
-    s->has_sig = false;
+    memset(s, 0, sizeof(*s));
+    s->witness_kind = witness_kind;
 }
 
 void ms_satisfaction_free(ms_satisfaction *s)
 {
     if (s) {
-        ms_witness_free(&s->witness);
+        tx_witness_stack_free(&s->witness, false);
         ms_clear(s, sizeof(*s));
     }
 }
@@ -56,7 +35,7 @@ void ms_satisfaction_free(ms_satisfaction *s)
 /* Whether a satisfaction failed to allocate, and so has no result. Results
  * computed from it must also fail, rather than e.g. treating it as impossible
  * and choosing a different (valid, but not the best) satisfaction instead. */
-#define IS_OOM(s) ((s).witness.kind == MS_WITNESS_OOM)
+#define IS_OOM(s) ((s).witness_kind == MS_WITNESS_OOM)
 
 /* Free a and b, returning an allocation failure. Consumes a and b. */
 static ms_satisfaction satisfaction_oom(ms_satisfaction *a, ms_satisfaction *b)
@@ -68,13 +47,16 @@ static ms_satisfaction satisfaction_oom(ms_satisfaction *a, ms_satisfaction *b)
     return result;
 }
 
-static size_t witness_weight(const ms_witness *w)
+static size_t witness_weight(uint32_t kind,
+                             const struct wally_tx_witness_stack *w)
 {
-    if (w->kind != MS_WITNESS_STACK)
-        return SIZE_MAX;
     size_t total = 0;
-    for (size_t i = 0; i < w->num_items; i++) {
-        size_t item = w->items[i].data_len;
+    size_t i;
+
+    if (kind != MS_WITNESS_STACK)
+        return SIZE_MAX;
+    for (i = 0; i < w->num_items; i++) {
+        size_t item = w->items[i].witness_len;
         /* Saturate at SIZE_MAX-1 so SIZE_MAX stays the non-stack sentinel. */
         if (item >= SIZE_MAX - 1 || total >= SIZE_MAX - 1 - item)
             return SIZE_MAX - 1;
@@ -88,14 +70,14 @@ static size_t witness_weight(const ms_witness *w)
  * Returns INT64_MIN when dissat is unavailable/impossible (prefer choosing). */
 static int64_t thresh_weight_delta(const ms_satisfaction *sat, const ms_satisfaction *dsat)
 {
-    if (sat->witness.kind == MS_WITNESS_IMPOSSIBLE ||
-        sat->witness.kind == MS_WITNESS_UNAVAILABLE)
+    if (sat->witness_kind == MS_WITNESS_IMPOSSIBLE ||
+        sat->witness_kind == MS_WITNESS_UNAVAILABLE)
         return INT64_MAX;
-    if (dsat->witness.kind == MS_WITNESS_IMPOSSIBLE ||
-        dsat->witness.kind == MS_WITNESS_UNAVAILABLE)
+    if (dsat->witness_kind == MS_WITNESS_IMPOSSIBLE ||
+        dsat->witness_kind == MS_WITNESS_UNAVAILABLE)
         return INT64_MIN;
-    return (int64_t)witness_weight(&sat->witness) -
-           (int64_t)witness_weight(&dsat->witness);
+    return (int64_t)witness_weight(sat->witness_kind, &sat->witness) -
+           (int64_t)witness_weight(dsat->witness_kind, &dsat->witness);
 }
 
 /* Precomputed sort key for a single thresh element. The key depends only on
@@ -110,7 +92,7 @@ static struct thresh_key thresh_make_key(const ms_satisfaction *sat,
                                          const ms_satisfaction *dissat)
 {
     struct thresh_key k;
-    k.imp = sat->witness.kind == MS_WITNESS_IMPOSSIBLE ? 1 : 0;
+    k.imp = sat->witness_kind == MS_WITNESS_IMPOSSIBLE ? 1 : 0;
     k.has_sig = sat->has_sig ? 1 : 0;
     k.delta = thresh_weight_delta(sat, dissat);
     return k;
@@ -183,9 +165,9 @@ static ms_satisfaction satisfaction_best(ms_satisfaction a, ms_satisfaction b)
         return satisfaction_oom(&a, &b);
 
     /* Impossible short-circuits: if one side is impossible, take the other */
-    if (a.witness.kind == MS_WITNESS_IMPOSSIBLE)
+    if (a.witness_kind == MS_WITNESS_IMPOSSIBLE)
         return b;
-    if (b.witness.kind == MS_WITNESS_IMPOSSIBLE)
+    if (b.witness_kind == MS_WITNESS_IMPOSSIBLE)
         return a;
 
     /* Neither has a sig: malleability vector, return unavailable */
@@ -209,7 +191,8 @@ static ms_satisfaction satisfaction_best(ms_satisfaction a, ms_satisfaction b)
     }
 
     /* Both have sigs: choose the lighter witness */
-    if (witness_weight(&a.witness) <= witness_weight(&b.witness)) {
+    if (witness_weight(a.witness_kind, &a.witness) <=
+        witness_weight(b.witness_kind, &b.witness)) {
         ms_satisfaction_free(&b);
         return a;
     }
@@ -221,35 +204,36 @@ static ms_satisfaction satisfaction_best(ms_satisfaction a, ms_satisfaction b)
 static ms_satisfaction ms_satisfaction_clone(const ms_satisfaction *src)
 {
     ms_satisfaction result;
-    ms_satisfaction_init(&result, src->witness.kind);
+    ms_satisfaction_init(&result, src->witness_kind);
     result.absolute_timelock = src->absolute_timelock;
     result.relative_timelock = src->relative_timelock;
     result.has_sig = src->has_sig;
 
-    if (src->witness.kind != MS_WITNESS_STACK || !src->witness.num_items)
+    if (src->witness_kind != MS_WITNESS_STACK || !src->witness.num_items)
         return result;
 
-    result.witness.items = wally_malloc(src->witness.num_items * sizeof(ms_witness_item));
+    result.witness.items = wally_malloc(src->witness.num_items *
+                                        sizeof(*result.witness.items));
     if (!result.witness.items) {
-        result.witness.kind = MS_WITNESS_OOM;
+        result.witness_kind = MS_WITNESS_OOM;
         return result;
     }
     result.witness.items_allocation_len = src->witness.num_items;
 
     for (size_t i = 0; i < src->witness.num_items; i++) {
-        const ms_witness_item *si = &src->witness.items[i];
+        const struct wally_tx_witness_item *si = &src->witness.items[i];
         unsigned char *data = NULL;
-        if (si->data_len) {
-            data = wally_malloc(si->data_len);
+        if (si->witness_len) {
+            data = wally_malloc(si->witness_len);
             if (!data) {
                 ms_satisfaction_free(&result);
                 ms_satisfaction_init(&result, MS_WITNESS_OOM);
                 return result;
             }
-            memcpy(data, si->data, si->data_len);
+            memcpy(data, si->witness, si->witness_len);
         }
-        result.witness.items[i].data = data;
-        result.witness.items[i].data_len = si->data_len;
+        result.witness.items[i].witness = data;
+        result.witness.items[i].witness_len = si->witness_len;
         result.witness.num_items++;
     }
     return result;
@@ -269,23 +253,23 @@ static ms_satisfaction satisfaction_concat(ms_satisfaction a, ms_satisfaction b)
     bool b_has_sig;
     uint32_t b_abs, b_rel;
     size_t new_count;
-    ms_witness_item *new_items;
+    struct wally_tx_witness_item *new_items;
 
     if (IS_OOM(a) || IS_OOM(b))
         return satisfaction_oom(&a, &b);
-    if (a.witness.kind == MS_WITNESS_IMPOSSIBLE) {
+    if (a.witness_kind == MS_WITNESS_IMPOSSIBLE) {
         ms_satisfaction_free(&b);
         return a;
     }
-    if (b.witness.kind == MS_WITNESS_IMPOSSIBLE) {
+    if (b.witness_kind == MS_WITNESS_IMPOSSIBLE) {
         ms_satisfaction_free(&a);
         return b;
     }
-    if (a.witness.kind == MS_WITNESS_UNAVAILABLE) {
+    if (a.witness_kind == MS_WITNESS_UNAVAILABLE) {
         ms_satisfaction_free(&b);
         return a;
     }
-    if (b.witness.kind == MS_WITNESS_UNAVAILABLE) {
+    if (b.witness_kind == MS_WITNESS_UNAVAILABLE) {
         ms_satisfaction_free(&a);
         return b;
     }
@@ -298,11 +282,12 @@ static ms_satisfaction satisfaction_concat(ms_satisfaction a, ms_satisfaction b)
     new_count = a.witness.num_items + b.witness.num_items;
 
     if (new_count > a.witness.items_allocation_len) {
-        new_items = wally_malloc(new_count * sizeof(ms_witness_item));
+        new_items = wally_malloc(new_count * sizeof(*new_items));
         if (!new_items)
             return satisfaction_oom(&a, &b);
         if (a.witness.num_items)
-            memcpy(new_items, a.witness.items, a.witness.num_items * sizeof(ms_witness_item));
+            memcpy(new_items, a.witness.items,
+                   a.witness.num_items * sizeof(*new_items));
         wally_free(a.witness.items);
         a.witness.items = new_items;
         a.witness.items_allocation_len = new_count;
@@ -338,11 +323,11 @@ static ms_satisfaction satisfaction_minimum_mall(ms_satisfaction a, ms_satisfact
 
     if (IS_OOM(a) || IS_OOM(b))
         return satisfaction_oom(&a, &b);
-    if (a.witness.kind == MS_WITNESS_IMPOSSIBLE || a.witness.kind == MS_WITNESS_UNAVAILABLE) {
+    if (a.witness_kind == MS_WITNESS_IMPOSSIBLE || a.witness_kind == MS_WITNESS_UNAVAILABLE) {
         ms_satisfaction_free(&a);
         return b;
     }
-    if (b.witness.kind == MS_WITNESS_IMPOSSIBLE || b.witness.kind == MS_WITNESS_UNAVAILABLE) {
+    if (b.witness_kind == MS_WITNESS_IMPOSSIBLE || b.witness_kind == MS_WITNESS_UNAVAILABLE) {
         ms_satisfaction_free(&b);
         return a;
     }
@@ -350,7 +335,8 @@ static ms_satisfaction satisfaction_minimum_mall(ms_satisfaction a, ms_satisfact
     /* Both are stacks: take the lighter; has_sig only if both carry a sig */
     has_sig = a.has_sig && b.has_sig;
 
-    if (witness_weight(&a.witness) <= witness_weight(&b.witness)) {
+    if (witness_weight(a.witness_kind, &a.witness) <=
+        witness_weight(b.witness_kind, &b.witness)) {
         ms_satisfaction_free(&b);
         a.has_sig = has_sig;
         return a;
@@ -370,9 +356,9 @@ static ms_satisfaction satisfaction_push_item_take(ms_satisfaction s,
                                                    size_t data_len)
 {
     size_t n;
-    ms_witness_item *new_items;
+    struct wally_tx_witness_item *new_items;
 
-    if (s.witness.kind != MS_WITNESS_STACK) {
+    if (s.witness_kind != MS_WITNESS_STACK) {
         ms_clear(data, data_len);
         wally_free(data);
         return s;
@@ -385,7 +371,7 @@ static ms_satisfaction satisfaction_push_item_take(ms_satisfaction s,
          * is then amortized O(k) rather than O(k^2) reallocations. */
         size_t new_cap = s.witness.items_allocation_len ?
                          s.witness.items_allocation_len * 2 : 4;
-        new_items = wally_malloc(new_cap * sizeof(ms_witness_item));
+        new_items = wally_malloc(new_cap * sizeof(*new_items));
         if (!new_items) {
             ms_clear(data, data_len);
             wally_free(data);
@@ -394,14 +380,14 @@ static ms_satisfaction satisfaction_push_item_take(ms_satisfaction s,
             return s;
         }
         if (n)
-            memcpy(new_items, s.witness.items, n * sizeof(ms_witness_item));
+            memcpy(new_items, s.witness.items, n * sizeof(*new_items));
         wally_free(s.witness.items);
         s.witness.items = new_items;
         s.witness.items_allocation_len = new_cap;
     }
 
-    s.witness.items[n].data = data;
-    s.witness.items[n].data_len = data_len;
+    s.witness.items[n].witness = data;
+    s.witness.items[n].witness_len = data_len;
     s.witness.num_items = n + 1;
     return s;
 }
@@ -419,7 +405,7 @@ static ms_satisfaction satisfaction_push_item(ms_satisfaction s,
 {
     unsigned char *item_data = NULL;
 
-    if (s.witness.kind != MS_WITNESS_STACK)
+    if (s.witness_kind != MS_WITNESS_STACK)
         return s;
 
     if (data_len) {
@@ -632,7 +618,7 @@ static void satisfaction_thresh(size_t k, size_t n,
     if (!malleable) {
         /* 4. Malleability check A: if k-th chosen's original dissat is Impossible,
          *    we could not find k non-impossible satisfactions - overall impossible. */
-        if (sats[indices[k - 1]].witness.kind == MS_WITNESS_IMPOSSIBLE) {
+        if (sats[indices[k - 1]].witness_kind == MS_WITNESS_IMPOSSIBLE) {
             for (i = 0; i < n; i++) {
                 ms_satisfaction_free(&sats[i]);
                 ms_satisfaction_free(&dissats[i]);
@@ -645,7 +631,7 @@ static void satisfaction_thresh(size_t k, size_t n,
         /* 5. Malleability check B: if the first unchosen element's original sat is
          *    not impossible and has no sig, a third party can malleate - unavailable. */
         if (k < n &&
-            sats[indices[k]].witness.kind != MS_WITNESS_IMPOSSIBLE &&
+            sats[indices[k]].witness_kind != MS_WITNESS_IMPOSSIBLE &&
             !sats[indices[k]].has_sig) {
             for (i = 0; i < n; i++) {
                 ms_satisfaction_free(&sats[i]);
@@ -710,7 +696,7 @@ static uint32_t multisig_select_k(ms_satisfaction *sats, size_t child_n, size_t 
             kind = MS_WITNESS_OOM;
             break; /* A signature failed to allocate */
         }
-        if (sats[i].witness.kind == MS_WITNESS_STACK)
+        if (sats[i].witness_kind == MS_WITNESS_STACK)
             avail[navail++] = i;
     }
 
@@ -725,9 +711,11 @@ static uint32_t multisig_select_k(ms_satisfaction *sats, size_t child_n, size_t 
         /* Sort avail[] by witness weight ascending, keep k lightest */
         for (size_t i = 1; i < navail; i++) {
             size_t tmp = avail[i], j = i;
-            size_t tmp_w = witness_weight(&sats[tmp].witness);
+            size_t tmp_w = witness_weight(sats[tmp].witness_kind,
+                                          &sats[tmp].witness);
             while (j > 0 &&
-                   witness_weight(&sats[avail[j - 1]].witness) > tmp_w) {
+                   witness_weight(sats[avail[j - 1]].witness_kind,
+                                  &sats[avail[j - 1]].witness) > tmp_w) {
                 avail[j] = avail[j - 1];
                 j--;
             }
@@ -901,10 +889,10 @@ static void satisfy_multi(const ms_node *n, const ms_satisfier *stfr,
             if (sats[idx].witness.num_items > 0) {
                 /* Move the signature item into entry->sat (no copy) */
                 entry->sat = satisfaction_push_item_take(entry->sat,
-                    sats[idx].witness.items[0].data,
-                    sats[idx].witness.items[0].data_len);
-                sats[idx].witness.items[0].data = NULL;
-                sats[idx].witness.items[0].data_len = 0;
+                    sats[idx].witness.items[0].witness,
+                    sats[idx].witness.items[0].witness_len);
+                sats[idx].witness.items[0].witness = NULL;
+                sats[idx].witness.items[0].witness_len = 0;
             }
             ms_satisfaction_free(&sats[idx]);
         }
@@ -923,10 +911,10 @@ static void satisfy_multi(const ms_node *n, const ms_satisfier *stfr,
                 if (sats[i].witness.num_items > 0) {
                     /* Move the signature item into entry->sat (no copy) */
                     entry->sat = satisfaction_push_item_take(entry->sat,
-                        sats[i].witness.items[0].data,
-                        sats[i].witness.items[0].data_len);
-                    sats[i].witness.items[0].data = NULL;
-                    sats[i].witness.items[0].data_len = 0;
+                        sats[i].witness.items[0].witness,
+                        sats[i].witness.items[0].witness_len);
+                    sats[i].witness.items[0].witness = NULL;
+                    sats[i].witness.items[0].witness_len = 0;
                 }
             } else {
                 entry->sat = satisfaction_push_item(entry->sat, NULL, 0);
