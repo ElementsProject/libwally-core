@@ -8,16 +8,6 @@
 static const unsigned char push_1[] = {0x01};
 static const unsigned char zero32[32] = {0};
 
-/* Securely clear memory that may hold signatures, preimages or keys.
- * Uses the public wally_bzero (a non-elidable clear) rather than the
- * internal wally_clear so that this file can also be compiled into
- * test binaries that only link the public API. */
-static void ms_clear(void *p, size_t len)
-{
-    if (p)
-        wally_bzero(p, len);
-}
-
 static void ms_satisfaction_init(ms_satisfaction *s, uint32_t witness_kind)
 {
     memset(s, 0, sizeof(*s));
@@ -28,7 +18,7 @@ void ms_satisfaction_free(ms_satisfaction *s)
 {
     if (s) {
         tx_witness_stack_free(&s->witness, false);
-        ms_clear(s, sizeof(*s));
+        wally_clear(s, sizeof(*s));
     }
 }
 
@@ -370,7 +360,8 @@ static ms_satisfaction satisfaction_push_item_take(ms_satisfaction s,
     struct wally_tx_witness_item *new_items;
 
     if (s.witness_kind != MS_WITNESS_STACK) {
-        ms_clear(data, data_len);
+        if (data)
+            wally_clear(data, data_len);
         wally_free(data);
         return s;
     }
@@ -384,7 +375,8 @@ static ms_satisfaction satisfaction_push_item_take(ms_satisfaction s,
                          s.witness.items_allocation_len * 2 : 4;
         new_items = wally_malloc(new_cap * sizeof(*new_items));
         if (!new_items) {
-            ms_clear(data, data_len);
+            if (data)
+                wally_clear(data, data_len);
             wally_free(data);
             ms_satisfaction_free(&s);
             ms_satisfaction_init(&s, MS_WITNESS_OOM);
@@ -838,7 +830,7 @@ static ms_satisfaction satisfy_key(const ms_node *key, const ms_satisfier *stfr)
         sat = satisfaction_push_item(sat, sig_buf, sig_len);
         sat.has_sig = true;
     }
-    ms_clear(sig_buf, sizeof(sig_buf));
+    wally_clear(sig_buf, sizeof(sig_buf));
     return sat;
 }
 
@@ -1003,7 +995,7 @@ static void satisfy_expression(const ms_node *n, const ms_satisfier *stfr,
          * any 32-byte non-matching value suffices. */
         ms_satisfaction_init(&entry->dissat, MS_WITNESS_STACK);
         entry->dissat = satisfaction_push_item(entry->dissat, zero32, 32);
-        ms_clear(preimage, sizeof(preimage));
+        wally_clear(preimage, sizeof(preimage));
         break;
     }
 
