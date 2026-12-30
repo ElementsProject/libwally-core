@@ -501,22 +501,31 @@ static int decode_key(ms_decoder *d, script_iter *si)
     return item_push_new(d, FRAG_PK_K, 0, si->data - d->script);
 }
 
+static bool si_at_match(ms_decoder *d, script_iter *si, size_t index)
+{
+    si_init(si, d->script + index, d->script_len - index);
+    return si_next(si);
+}
+
 static int decode_dup(ms_decoder *d, script_iter *si)
 {
     static const uint32_t pk_h[] = {
         OP_DUP, OP_HASH160, SI_PUSH, HASH160_LEN, OP_EQUALVERIFY
     };
     static const uint32_t dup_if[] = { OP_DUP, OP_IF };
-    script_iter matched[4];
+    script_iter match;
+    size_t matched[4];
     uint32_t key_index;
     int ret;
 
-    if (si_match(si, pk_h, NUM_ELEMS(pk_h), matched)) {
+    if (si_match(si, pk_h, NUM_ELEMS(pk_h), matched, NUM_ELEMS(matched), NULL)) {
         /* pk_h(key): OP_DUP OP_HASH160 <HASH160(key)> OP_EQUALVERIFY */
-        ret = lookup_key(d, matched[2].data, &key_index);
+        if (!si_at_match(d, &match, matched[2]))
+            return WALLY_EINVAL;
+        ret = lookup_key(d, match.data, &key_index);
         return ret == WALLY_OK ? item_push_new(d, FRAG_PK_H, key_index, 0) : ret;
     }
-    if (si_match(si, dup_if, NUM_ELEMS(dup_if), NULL))
+    if (si_match(si, dup_if, NUM_ELEMS(dup_if), NULL, 0, NULL))
         return scope_open(d, SCOPE_D, NO_NODE, NO_NODE);
     return WALLY_EINVAL;
 }
@@ -527,11 +536,11 @@ static int decode_size(ms_decoder *d, script_iter *si)
     uint32_t hash[] = {
         OP_SIZE, SI_NUMBER, SHA256_LEN, SHA256_LEN, OP_EQUALVERIFY, 0, SI_PUSH, 0
     };
-    script_iter matched[5], next;
-    size_t i;
+    script_iter next, match;
+    size_t matched[5], i;
     int ret;
 
-    if (si_match(si, size_if, NUM_ELEMS(size_if), NULL))
+    if (si_match(si, size_if, NUM_ELEMS(size_if), NULL, 0, NULL))
         return scope_open(d, SCOPE_J, NO_NODE, NO_NODE);
 
     /* sha256(h): OP_SIZE <32> OP_EQUALVERIFY OP_SHA256 <h> OP_EQUAL
@@ -539,13 +548,15 @@ static int decode_size(ms_decoder *d, script_iter *si)
     for (i = 0; i < NUM_ELEMS(g_hashes); ++i) {
         hash[5] = g_hashes[i].opcode;
         hash[7] = g_hashes[i].len;
-        if (si_match(si, hash, NUM_ELEMS(hash), matched)) {
+        if (si_match(si, hash, NUM_ELEMS(hash), matched, NUM_ELEMS(matched), NULL)) {
             next = *si;
             if (!si_next(&next) ||
                 (next.opcode != OP_EQUAL && next.opcode != OP_EQUALVERIFY))
                 return WALLY_EINVAL;
             *si = next;
-            ret = item_push_new(d, g_hashes[i].frag, 0, matched[4].data - d->script);
+            if (!si_at_match(d, &match, matched[4]))
+                return WALLY_EINVAL;
+            ret = item_push_new(d, g_hashes[i].frag, 0, match.data - d->script);
             if (ret == WALLY_OK && next.opcode == OP_EQUALVERIFY)
                 ret = item_wrap(d, FRAG_V);
             return ret;
@@ -727,7 +738,7 @@ static int decode_opcode(ms_decoder *d, script_iter *si)
     case OP_NOTIF:
         return decode_notif(d, SCOPE_NOTIF);
     case OP_IFDUP:
-        if (!si_match(si, ifdup_notif, NUM_ELEMS(ifdup_notif), NULL))
+        if (!si_match(si, ifdup_notif, NUM_ELEMS(ifdup_notif), NULL, 0, NULL))
             return WALLY_EINVAL;
         return decode_notif(d, SCOPE_OR_D);
     case OP_ELSE:
@@ -869,8 +880,8 @@ static void put_node(const ms_decoder *d, ms_writer *w, uint32_t index)
         while (si_next(&si) && si.opcode == d->key_len) {
             put(w, ",", 1);
             put_hex(w, si.data, si.data_len);
-            if (node->frag == FRAG_MULTI_A)
-                si_next(&si); /* Skip OP_CHECKSIG/OP_CHECKSIGADD */
+            if (node->frag == FRAG_MULTI_A && !si_next(&si))
+                break; /* Skip OP_CHECKSIG/OP_CHECKSIGADD */
         }
         break;
     case FRAG_THRESH:
