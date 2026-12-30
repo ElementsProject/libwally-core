@@ -17,9 +17,9 @@ extern "C" {
 
 typedef struct ms_satisfaction_t {
     struct wally_tx_witness_stack witness; /* Satisfaction stack items */
-    uint32_t witness_kind;                 /* MS_WITNESS_* constant */
     uint32_t absolute_timelock; /* 0 = absent */
     uint32_t relative_timelock; /* 0 = absent */
+    unsigned char witness_kind; /* MS_WITNESS_* constant */
     bool     has_sig;           /* true if satisfaction contains a signature */
 } ms_satisfaction;
 
