@@ -4497,18 +4497,18 @@ static int psbt_build_input(const struct wally_psbt_input *src,
         /* FIXME: Pegin parameters need to be set for pegins to work */
         /* NOTE: This is an area of PSET that needs improvement */
 
-        if ((src->issuance_amount || src->inflation_keys) &&
-            (unblinded || (!issuance_amount_commitment && !inflation_keys_commitment))) {
-            /* We do not have issuance commitments, or the unblinded flag
-             * has been given: Use the unblinded amounts */
+        if (src->issuance_amount && (unblinded || !issuance_amount_commitment)) {
             if (wally_tx_confidential_value_from_satoshi(src->issuance_amount,
                                                          issuance_amount,
-                                                         sizeof(issuance_amount)) != WALLY_OK ||
-                wally_tx_confidential_value_from_satoshi(src->inflation_keys,
+                                                         sizeof(issuance_amount)) != WALLY_OK)
+                return WALLY_EINVAL;
+            issuance_amount_commitment = &issuance_amount_item;
+        }
+        if (src->inflation_keys && (unblinded || !inflation_keys_commitment)) {
+            if (wally_tx_confidential_value_from_satoshi(src->inflation_keys,
                                                          inflation_keys,
                                                          sizeof(inflation_keys)) != WALLY_OK)
                 return WALLY_EINVAL;
-            issuance_amount_commitment = &issuance_amount_item;
             inflation_keys_commitment = &inflation_keys_item;
         }
 

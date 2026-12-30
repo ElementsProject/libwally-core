@@ -980,11 +980,23 @@ static void check_pset_issuance(const struct wally_psbt *psbt_in)
         fail("Failed to serialize a PSET issuance without amounts");
     free(bytes);
 
-    /* Restoring the amount makes it extractable again */
+    /* Restoring the amount makes it extractable again. The amount that is
+     * not present must be null, and not an (invalid) explicit zero */
     if (wally_psbt_input_set_issuance_amount(in, amount) != WALLY_OK ||
         wally_psbt_extract(psbt, WALLY_PSBT_EXTRACT_NON_FINAL, &tx) != WALLY_OK ||
-        !(tx->inputs[0].features & WALLY_TX_IS_ISSUANCE))
+        !(tx->inputs[0].features & WALLY_TX_IS_ISSUANCE) ||
+        tx->inputs[0].issuance_amount_len != WALLY_TX_ASSET_CT_VALUE_UNBLIND_LEN ||
+        tx->inputs[0].inflation_keys_len)
         fail("Failed to extract issuance");
+    wally_tx_free(tx);
+    tx = NULL;
+    if (wally_psbt_input_set_issuance_amount(in, 0) != WALLY_OK ||
+        wally_psbt_input_set_inflation_keys(in, amount) != WALLY_OK ||
+        wally_psbt_extract(psbt, WALLY_PSBT_EXTRACT_NON_FINAL, &tx) != WALLY_OK ||
+        !(tx->inputs[0].features & WALLY_TX_IS_ISSUANCE) ||
+        tx->inputs[0].issuance_amount_len ||
+        tx->inputs[0].inflation_keys_len != WALLY_TX_ASSET_CT_VALUE_UNBLIND_LEN)
+        fail("Failed to extract inflation keys only issuance");
     wally_tx_free(tx);
     wally_psbt_free(psbt);
 }
