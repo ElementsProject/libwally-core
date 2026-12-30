@@ -266,11 +266,14 @@ test_descriptor_SOURCES = ctest/test_descriptor.c
 test_descriptor_CFLAGS = $(TESTS_CFLAGS)
 test_descriptor_LDADD = $(lib_LTLIBRARIES) @CTEST_EXTRA_STATIC@
 
+# uses internal symbolds: requires --enable-export-all.
+if EXPORT_ALL
 TESTS += test_miniscript_decode
 noinst_PROGRAMS += test_miniscript_decode
 test_miniscript_decode_SOURCES = ctest/test_miniscript_decode.c miniscript_decode.c script_iter.c
 test_miniscript_decode_CFLAGS = $(TESTS_CFLAGS)
 test_miniscript_decode_LDADD = $(lib_LTLIBRARIES) @CTEST_EXTRA_STATIC@
+endif
 
 if BUILD_ELEMENTS
 TESTS += test_elements_tx
