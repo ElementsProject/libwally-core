@@ -136,33 +136,12 @@ typedef struct ms_decoder {
     size_t num_scopes, scopes_len;
 } ms_decoder;
 
-/* Ensure there is space for another element in an array */
-static int array_reserve(void **p, size_t num_elems, size_t *allocation_len,
-                         size_t elem_size)
-{
-    size_t n;
-    void *new_p;
-
-    if (num_elems < *allocation_len)
-        return WALLY_OK;
-    n = *allocation_len ? *allocation_len * 2 : 16;
-    if (!(new_p = wally_malloc(n * elem_size)))
-        return WALLY_ENOMEM;
-    if (*p) {
-        memcpy(new_p, *p, num_elems * elem_size);
-        wally_free(*p);
-    }
-    *p = new_p;
-    *allocation_len = n;
-    return WALLY_OK;
-}
-
 static int node_new(ms_decoder *d, unsigned char frag, uint32_t value,
                     size_t offset, uint32_t *output)
 {
     ms_dnode *node;
-    int ret = array_reserve((void **)&d->nodes, d->num_nodes,
-                            &d->nodes_len, sizeof(*d->nodes));
+    int ret = array_grow((void **)&d->nodes, d->num_nodes,
+                         &d->nodes_len, sizeof(*d->nodes));
     if (ret == WALLY_OK) {
         node = d->nodes + d->num_nodes;
         node->child = node->next = node->parent = NO_NODE;
@@ -234,8 +213,8 @@ static ms_ditem *item_last(ms_decoder *d)
 static int item_push(ms_decoder *d, uint32_t node, unsigned char kind)
 {
     ms_ditem *item;
-    int ret = array_reserve((void **)&d->items, d->num_items,
-                            &d->items_len, sizeof(*d->items));
+    int ret = array_grow((void **)&d->items, d->num_items,
+                         &d->items_len, sizeof(*d->items));
     if (ret == WALLY_OK) {
         item = d->items + d->num_items++;
         item->node = node;
@@ -286,8 +265,8 @@ static int item_wrap(ms_decoder *d, unsigned char frag)
 static int scope_open(ms_decoder *d, unsigned char kind, uint32_t x, uint32_t z)
 {
     ms_dscope *scope;
-    int ret = array_reserve((void **)&d->scopes, d->num_scopes,
-                            &d->scopes_len, sizeof(*d->scopes));
+    int ret = array_grow((void **)&d->scopes, d->num_scopes,
+                         &d->scopes_len, sizeof(*d->scopes));
     if (ret == WALLY_OK) {
         scope = d->scopes + d->num_scopes++;
         scope->base = d->num_items;
