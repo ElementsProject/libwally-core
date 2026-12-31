@@ -1960,7 +1960,8 @@ static int psbt_input_from_tx_input(struct wally_psbt *psbt,
     if (!is_pset && (txin->index & ~WALLY_TX_INDEX_MASK))
         return WALLY_EINVAL; /* Can't possibly be valid for v2 */
     memcpy(dst->txhash, txin->txhash, WALLY_TXHASH_LEN);
-    dst->index = is_pset ? txin->index & WALLY_TX_INDEX_MASK : txin->index;
+    dst->index = is_pset && txin->index != 0xffffffff
+                 ? txin->index & WALLY_TX_INDEX_MASK : txin->index;
     dst->sequence = txin->sequence;
 
     if (psbt->version == PSBT_2) {
@@ -2678,7 +2679,8 @@ static int pull_psbt_input(struct wally_psbt *psbt,
                 break;
             case PSBT_IN_OUTPUT_INDEX:
                 result->index = pull_le32_subfield(cursor, max);
-                if (result->index & ~WALLY_TX_INDEX_MASK)
+                if ((result->index & ~WALLY_TX_INDEX_MASK) &&
+                    !(is_pset && result->index == 0xffffffff))
                     ret = WALLY_EINVAL; /* Can't possibly be valid */
                 break;
             case PSBT_IN_SEQUENCE:
