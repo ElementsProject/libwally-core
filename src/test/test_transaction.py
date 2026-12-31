@@ -71,12 +71,15 @@ class TransactionTests(unittest.TestCase):
             ]:
             self.assertEqual(WALLY_EINVAL, wally_tx_from_hex(*args))
 
-        # No-input/no-output transactions
-        for tx_hex in [
-             TX_FAKE_HEX[:9]+utf8('0')+TX_FAKE_HEX[92:],   # No inputs
-             TX_FAKE_HEX[:93]+utf8('0')+TX_FAKE_HEX[112:], # No outputs
+        # No-input/no-output transactions. A tx with no inputs must be
+        # decoded as a legacy tx: its zero input count is also the BIP 144
+        # marker, and Core rejects the resulting witness serialization as
+        # having a "Superfluous witness record" (no witnesses to write).
+        for tx_hex, tx_flags in [
+             (TX_FAKE_HEX[:9]+utf8('0')+TX_FAKE_HEX[92:],   PRE_BIP144), # No inputs
+             (TX_FAKE_HEX[:93]+utf8('0')+TX_FAKE_HEX[112:], 0),          # No outputs
             ]:
-            self.assertEqual(WALLY_OK, wally_tx_from_hex(tx_hex, 0, tx_out))
+            self.assertEqual(WALLY_OK, wally_tx_from_hex(tx_hex, tx_flags, tx_out))
             # Partial transactions cannot be dumped by default
             self.assertEqual(WALLY_EINVAL, wally_tx_to_hex(tx_out, 0)[0])
             # Check the partial transaction can be cloned

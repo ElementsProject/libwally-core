@@ -2404,13 +2404,17 @@ static int analyze_tx(const unsigned char *bytes, size_t bytes_len,
     }
 
     if (*expect_witnesses && !is_elements) {
+        bool have_witness = false;
         for (i = 0; i < *num_inputs; ++i) {
-            ensure_varint(&num_witnesses);
+            ensure_varint(&num_witnesses); /* scriptWitness */
+            have_witness |= num_witnesses != 0;
             for (j = 0; j < num_witnesses; ++j) {
                 ensure_varbuff(&v);
                 p += v;
             }
         }
+        if (!have_witness)
+            return WALLY_EINVAL; /* Core: "Superfluous witness record" */
     }
 
     ensure_n(sizeof(uint32_t)); /* Locktime */
