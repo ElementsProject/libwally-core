@@ -452,6 +452,17 @@ static bool txin_issuance_is_valid(const struct wally_tx_input *input)
         return false;
     return true;
 }
+
+/* Whether an input has any issuance or peg-in data set */
+static bool txin_has_issuance_or_pegin(const struct wally_tx_input *input)
+{
+    return input->issuance_amount_len || input->inflation_keys_len ||
+           input->issuance_amount_rangeproof_len ||
+           input->inflation_keys_rangeproof_len ||
+           !mem_is_zero(input->blinding_nonce, sizeof(input->blinding_nonce)) ||
+           !mem_is_zero(input->entropy, sizeof(input->entropy)) ||
+           !is_null_witness_stack(input->pegin_witness);
+}
 #endif /* BUILD_ELEMENTS */
 
 static int tx_elements_input_issuance_init(
@@ -1784,6 +1795,12 @@ bool tx_is_fully_valid(const struct wally_tx *tx, uint32_t flags)
 
     for (size_t i = 0; i < tx->num_inputs; ++i) {
         const struct wally_tx_input *txin = tx->inputs + i;
+
+#ifdef BUILD_ELEMENTS
+        if (is_elements && !index_has_elements_flags(txin->index, true) &&
+            txin_has_issuance_or_pegin(txin))
+            return false; /* Elements 0xffffffff can't be issuance or peg-in */
+#endif
 
         if (!(txin->features & WALLY_TX_IS_ISSUANCE))
             continue;
