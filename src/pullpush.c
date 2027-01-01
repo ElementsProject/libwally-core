@@ -75,6 +75,31 @@ void pull_failed(const unsigned char **cursor, size_t *max)
     *max = 0;
 }
 
+void push_as_hex(unsigned char **cursor, size_t *max,
+                 const void *bytes, size_t bytes_len)
+{
+    static const char hex[] = "0123456789abcdef";
+    const unsigned char *p = bytes;
+    size_t i;
+
+    for (i = 0; i < bytes_len; ++i) {
+        push_u8(cursor, max, hex[p[i] >> 4]);
+        push_u8(cursor, max, hex[p[i] & 0xf]);
+    }
+}
+
+void push_as_number(unsigned char **cursor, size_t *max, uint64_t v)
+{
+    char buf[20]; /* Enough for the largest uint64_t */
+    size_t i = sizeof(buf);
+
+    do {
+        buf[--i] = '0' + v % 10;
+        v /= 10;
+    } while (v);
+    push_bytes(cursor, max, buf + i, sizeof(buf) - i);
+}
+
 void push_le64(unsigned char **cursor, size_t *max, uint64_t v)
 {
     leint64_t lev = cpu_to_le64(v);

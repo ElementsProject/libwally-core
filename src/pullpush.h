@@ -56,6 +56,21 @@ const unsigned char *pull_skip(const unsigned char **cursor, size_t *max,
 void pull_failed(const unsigned char **cursor, size_t *max);
 
 /**
+ * Convenience functions to push the text representation of bytes/numbers.
+ *
+ * push_as_hex() writes two lower case hex characters per byte of @bytes,
+ * ie. twice @bytes_len characters in total.
+ *
+ * push_as_number() writes @v as decimal text, without leading zeroes.
+ *
+ * Like push_bytes(), these do nothing to a NULL cursor, so calling them
+ * with a NULL cursor and 0 max calculates the length of the text.
+ */
+void push_as_hex(unsigned char **cursor, size_t *max,
+                 const void *bytes, size_t bytes_len);
+void push_as_number(unsigned char **cursor, size_t *max, uint64_t v);
+
+/**
  * Convenience functions.
  */
 void push_le64(unsigned char **cursor, size_t *max, uint64_t v);

@@ -1,6 +1,7 @@
 #include "config.h"
 
 #include <wally_crypto.h>
+#include <wally_map.h>
 #include <wally_transaction.h>
 #include <wally_transaction_members.h>
 #include <stdlib.h>
@@ -17,7 +18,6 @@ static const char *wit_sighash_hex = "450f330746507f7a53b805895b6026dd5947cbf65a
 
 static const char *coinbase_hex = "0200000001010000000000000000000000000000000000000000000000000000000000000000ffffffff0502b2010101ffffffff020125b251070e29ca19043cf33ccd7324e2ddab03ecc4ae0b5e77c4fc0e5cf6c95a01000000000000b1b2001976a914370b9f298b2e2a9d8751bcf1a78787148fd5372d88ac0125b251070e29ca19043cf33ccd7324e2ddab03ecc4ae0b5e77c4fc0e5cf6c95a01000000000000000000266a24aa21a9edd591f3570cdb19344a1cca79de32d6e0e8b15dac7764dd47d3b30824c7d753ef000000ff0000012010000000000000000000000000000000000000000000000000000000000000000000000000";
 
-static const char *pegin_hex = "02000000010146d1860f7d3ce3711c69a1ed3a78613321aeaf4e5b3560ab0bbc62edb1f649dd0100004000ffffffff0201e13da48cd2489551ba5c4749f0e87a6566df8c0a71f5cb5865991de1c71c6d6801000000003b9ab2f4001976a914e960f3b3149abbeed93419a8ad7c61d6dff7ea8188ac01e13da48cd2489551ba5c4749f0e87a6566df8c0a71f5cb5865991de1c71c6d6801000000000000170c00000000000000000247304402206a29b6ce97619a0ff623af2b6e1c598cb17949806288dacbc4353000b80a6a4102203728658c5bf603bf0422e2bda65bd5b0d088d149dd471c33b6442a6314aed2190121031eeece02cd7cf0991767576bccc59fc8c61fd04bd22e6c400f18a4d2b14e4175060800ca9a3b0000000020e13da48cd2489551ba5c4749f0e87a6566df8c0a71f5cb5865991de1c71c6d682006226e46111a0b59caaf126043eb5bbf28c34f3a5e332a1fc7b2b73cf188910f1600143fd9e2dd6fddb292c1756ea8a4232bdc4778fdfabc02000000019f15926099f03eb83aa9a7033ead61251134e48ea485952bdd71dc58154223ac0000000049483045022100a082acded3b4b07656b992835cb2914d23a910f8fae4fa6dfdffab72f50627b802202ae910309c257ee64cee2f72677577a6e406a110528c162f929b55dcce9b83e401fdffffff0250196bee0000000017a914032219e59890b855333f795430d6be7c2317f60d8700ca9a3b0000000017a914f0b371c2caad4dc2ab9b9d18cf8dcd5ed6399a8d8765000000970000002019012458b559e25cb28b4a7a1bbf7ed9f21aa534eaffafb95180b60915e78f297f90e5961b1e31891c20358ba59fa5f3e746cb81dc889a248f4be6fb0741d156623f625affff7f20000000000200000002e9356f452ac067d744d9bebae569c9fcfebd24a87ff391638c82037a244d3fde46d1860f7d3ce3711c69a1ed3a78613321aeaf4e5b3560ab0bbc62edb1f649dd010500000000";
 static const char *pegin_wit_hex[] =
 {
     "00ca9a3b00000000",
@@ -27,8 +27,6 @@ static const char *pegin_wit_hex[] =
     "02000000019f15926099f03eb83aa9a7033ead61251134e48ea485952bdd71dc58154223ac0000000049483045022100a082acded3b4b07656b992835cb2914d23a910f8fae4fa6dfdffab72f50627b802202ae910309c257ee64cee2f72677577a6e406a110528c162f929b55dcce9b83e401fdffffff0250196bee0000000017a914032219e59890b855333f795430d6be7c2317f60d8700ca9a3b0000000017a914f0b371c2caad4dc2ab9b9d18cf8dcd5ed6399a8d8765000000",
     "0000002019012458b559e25cb28b4a7a1bbf7ed9f21aa534eaffafb95180b60915e78f297f90e5961b1e31891c20358ba59fa5f3e746cb81dc889a248f4be6fb0741d156623f625affff7f20000000000200000002e9356f452ac067d744d9bebae569c9fcfebd24a87ff391638c82037a244d3fde46d1860f7d3ce3711c69a1ed3a78613321aeaf4e5b3560ab0bbc62edb1f649dd0105"
 };
-static const size_t pegin_tx_siz = 718; // from liquidd
-static const size_t pegin_tx_vsiz = 304; // from liquidd
 
 #define check_ret(r) if (r != WALLY_OK) return false
 
@@ -44,6 +42,7 @@ static bool tx_roundtrip(const char *tx_hex, const char *sighash_hex)
     size_t is_elements;
     int ret;
     const uint32_t flags = WALLY_TX_FLAG_USE_WITNESS;
+    bool has_issuance;
 
     /* Unserialize and serialize the tx and verify they match */
     ret = wally_tx_from_hex(tx_hex, flags | WALLY_TX_FLAG_USE_ELEMENTS, &tx);
@@ -78,11 +77,14 @@ static bool tx_roundtrip(const char *tx_hex, const char *sighash_hex)
     check_ret(ret);
 
     /* Test adding and removing inputs */
+    has_issuance = (in->features & WALLY_TX_IS_ISSUANCE) != 0;
     ret = wally_tx_elements_input_init_alloc(in->txhash, sizeof(in->txhash),
                                              in->index, in->sequence,
                                              in->script, in->script_len, in->witness,
-                                             in->blinding_nonce, SHA256_LEN,
-                                             in->entropy, SHA256_LEN,
+                                             has_issuance ? in->blinding_nonce : NULL,
+                                             has_issuance ? SHA256_LEN : 0,
+                                             has_issuance ? in->entropy : NULL,
+                                             has_issuance ? SHA256_LEN : 0,
                                              in->issuance_amount, in->issuance_amount_len,
                                              in->inflation_keys, in->inflation_keys_len,
                                              in->issuance_amount_rangeproof,
@@ -200,102 +202,174 @@ static bool tx_coinbase(const char *tx_hex)
     return true;
 }
 
-static bool tx_pegin(const char *tx_hex, const char **tx_pegin_wit_hex, size_t num_pegin_wit)
+/* A peg-in tx with a re-issuance added to its peg-in input.
+ * 'pegin_wit_hex' above holds its peg-in witness items.
+ */
+static const char *pegin_issuance_hex = "02000000010146d1860f7d3ce3711c69a1ed3a78613321aeaf4e5b3560ab0bbc62edb1f649dd010000c000ffffffff11111111111111111111111111111111111111111111111111111111111111112222222222222222222222222222222222222222222222222222222222222222010000000005f5e100000201e13da48cd2489551ba5c4749f0e87a6566df8c0a71f5cb5865991de1c71c6d6801000000003b9ab2f4001976a914e960f3b3149abbeed93419a8ad7c61d6dff7ea8188ac01e13da48cd2489551ba5c4749f0e87a6566df8c0a71f5cb5865991de1c71c6d6801000000000000170c00000000000000000247304402206a29b6ce97619a0ff623af2b6e1c598cb17949806288dacbc4353000b80a6a4102203728658c5bf603bf0422e2bda65bd5b0d088d149dd471c33b6442a6314aed2190121031eeece02cd7cf0991767576bccc59fc8c61fd04bd22e6c400f18a4d2b14e4175060800ca9a3b0000000020e13da48cd2489551ba5c4749f0e87a6566df8c0a71f5cb5865991de1c71c6d682006226e46111a0b59caaf126043eb5bbf28c34f3a5e332a1fc7b2b73cf188910f1600143fd9e2dd6fddb292c1756ea8a4232bdc4778fdfabc02000000019f15926099f03eb83aa9a7033ead61251134e48ea485952bdd71dc58154223ac0000000049483045022100a082acded3b4b07656b992835cb2914d23a910f8fae4fa6dfdffab72f50627b802202ae910309c257ee64cee2f72677577a6e406a110528c162f929b55dcce9b83e401fdffffff0250196bee0000000017a914032219e59890b855333f795430d6be7c2317f60d8700ca9a3b0000000017a914f0b371c2caad4dc2ab9b9d18cf8dcd5ed6399a8d8765000000970000002019012458b559e25cb28b4a7a1bbf7ed9f21aa534eaffafb95180b60915e78f297f90e5961b1e31891c20358ba59fa5f3e746cb81dc889a248f4be6fb0741d156623f625affff7f20000000000200000002e9356f452ac067d744d9bebae569c9fcfebd24a87ff391638c82037a244d3fde46d1860f7d3ce3711c69a1ed3a78613321aeaf4e5b3560ab0bbc62edb1f649dd010500000000";
+static const size_t pegin_issuance_tx_siz = 792;
+static const size_t pegin_issuance_tx_vsiz = 378;
+static const char *pegin_issuance_txid_hex = "3d59cff604719ec15d2aec62a61c512df03799bc56faf4e824fda59aa262a675";
+
+static bool tx_pegin_issuance(const char *tx_hex, const char *txid_hex,
+                              const char **tx_pegin_wit_hex, size_t num_pegin_wit)
 {
     struct wally_tx *tx;
-    struct wally_tx_input *in;
-    struct wally_tx_witness_stack *pegin_wit;
-    struct wally_tx_witness_item *item;
+    const struct wally_tx_input *txin;
+    unsigned char txid[WALLY_TXHASH_LEN];
     char *new_hex;
     const uint32_t flags = WALLY_TX_FLAG_USE_WITNESS;
-    size_t is_elements, is_pegin, siz, i;
+    size_t is_elements, is_pegin, is_issuance, siz, i;
     int ret;
 
-    /* Unserialize and serialize the tx and verify they match */
-    ret = wally_tx_from_hex(tx_hex, flags | WALLY_TX_FLAG_USE_ELEMENTS, &tx);
-    check_ret(ret);
-
-    ret = wally_tx_to_hex(tx, flags, &new_hex);
-    if (ret != WALLY_OK || strcmp(tx_hex, new_hex))
+    /* Verify round-tripping preserves the pegin/issuance flags */
+    check_ret(wally_tx_from_hex(tx_hex, flags | WALLY_TX_FLAG_USE_ELEMENTS, &tx));
+    check_ret(wally_tx_to_hex(tx, flags, &new_hex));
+    if (strcmp(tx_hex, new_hex))
         return false;
-
-    ret = wally_free_string(new_hex);
-    check_ret(ret);
+    wally_free_string(new_hex);
 
     ret = wally_tx_is_elements(tx, &is_elements);
     if (ret != WALLY_OK || !is_elements)
         return false;
 
-    ret = wally_tx_get_length(tx, WALLY_TX_FLAG_USE_WITNESS, &siz);
-    if (ret != WALLY_OK || siz != pegin_tx_siz)
+    ret = wally_tx_get_length(tx, flags, &siz);
+    if (ret != WALLY_OK || siz != pegin_issuance_tx_siz ||
+        siz != strlen(tx_hex) / 2)
         return false;
 
     ret = wally_tx_get_vsize(tx, &siz);
-    if (ret != WALLY_OK || siz != pegin_tx_vsiz)
+    if (ret != WALLY_OK || siz != pegin_issuance_tx_vsiz)
         return false;
 
-    in = &tx->inputs[0];
-
-    ret = wally_tx_input_is_pegin(in, &is_pegin);
+    /* Input must be a peg-in + issuance without index flags */
+    txin = &tx->inputs[0];
+    ret = wally_tx_input_is_pegin(txin, &is_pegin);
     if (ret != WALLY_OK || !is_pegin)
         return false;
-
-    pegin_wit = in->pegin_witness;
-    if (!pegin_wit || pegin_wit->num_items != num_pegin_wit)
+    ret = wally_tx_input_is_issuance(txin, &is_issuance);
+    if (ret != WALLY_OK || !is_issuance)
+        return false;
+    if (txin->index != 1 || !txin->issuance_amount_len || txin->inflation_keys_len)
         return false;
 
-    for (i = 0; i < pegin_wit->num_items; ++i) {
-        bool failed;
+    if (!txin->pegin_witness || txin->pegin_witness->num_items != num_pegin_wit)
+        return false;
 
-        item = &pegin_wit->items[i];
+    for (i = 0; i < txin->pegin_witness->num_items; ++i) {
+        const struct wally_tx_witness_item *item = &txin->pegin_witness->items[i];
 
         ret = wally_hex_from_bytes(item->witness, item->witness_len, &new_hex);
-        failed = ret != WALLY_OK || strcmp(tx_pegin_wit_hex[i], new_hex);
-
-        ret = wally_free_string(new_hex);
         check_ret(ret);
-
-        if (failed)
+        if (strcmp(tx_pegin_wit_hex[i], new_hex))
             return false;
+
+        wally_free_string(new_hex);
     }
 
-    ret = wally_tx_add_elements_raw_input(tx, in->txhash, WALLY_TXHASH_LEN,
-                                          in->index | WALLY_TX_PEGIN_FLAG, in->sequence,
-                                          in->script, in->script_len,
-                                          in->witness,
-                                          in->blinding_nonce, SHA256_LEN,
-                                          in->entropy, SHA256_LEN,
-                                          in->issuance_amount, in->issuance_amount_len,
-                                          in->inflation_keys, in->inflation_keys_len,
-                                          in->issuance_amount_rangeproof,
-                                          in->issuance_amount_rangeproof_len,
-                                          in->inflation_keys_rangeproof,
-                                          in->inflation_keys_rangeproof_len,
-                                          in->pegin_witness, 0);
-    check_ret(ret);
+    /* The txid must also commit to both flags and the issuance */
+    check_ret(wally_tx_get_txid(tx, txid, sizeof(txid)));
+    check_ret(wally_hex_from_bytes(txid, sizeof(txid), &new_hex));
+    if (strcmp(txid_hex, new_hex))
+        return false;
+    wally_free_string(new_hex);
 
-    ret = wally_tx_remove_input(tx, 0);
+    /* Re-create the input from its fields, replace the original with it,
+     * and verify the tx is unchanged. Note the issuance flag is optional
+     * and inferred from the issuance amount */
+    ret = wally_tx_add_elements_raw_input(tx, txin->txhash, WALLY_TXHASH_LEN,
+                                          txin->index | WALLY_TX_PEGIN_FLAG,
+                                          txin->sequence,
+                                          txin->script, txin->script_len,
+                                          txin->witness,
+                                          txin->blinding_nonce, SHA256_LEN,
+                                          txin->entropy, SHA256_LEN,
+                                          txin->issuance_amount, txin->issuance_amount_len,
+                                          txin->inflation_keys, txin->inflation_keys_len,
+                                          txin->issuance_amount_rangeproof,
+                                          txin->issuance_amount_rangeproof_len,
+                                          txin->inflation_keys_rangeproof,
+                                          txin->inflation_keys_rangeproof_len,
+                                          txin->pegin_witness, 0);
     check_ret(ret);
-
-    ret = wally_tx_to_hex(tx, flags, &new_hex);
-    if (ret != WALLY_OK || strcmp(tx_hex, new_hex))
+    check_ret(wally_tx_remove_input(tx, 0));
+    check_ret(wally_tx_to_hex(tx, flags, &new_hex));
+    if (strcmp(tx_hex, new_hex))
         return false;
 
-    ret = wally_free_string(new_hex);
-    check_ret(ret);
-
-    /* Clean up (for valgrind heap checking) */
-    ret = wally_tx_free(tx);
-    check_ret(ret);
-
+    wally_free_string(new_hex);
+    wally_tx_free(tx);
     return true;
+}
+
+/* Taproot signature hashes for input 0 of pegin_issuance_hex */
+static const struct {
+    uint32_t sighash;
+    const char *hash_hex;
+} pegin_issuance_taproot_cases[] = {
+    /* DEFAULT/ALL include the sha_outpoint_flags for all inputs */
+    { WALLY_SIGHASH_DEFAULT,
+      "d4359cc98863483767fa33e76381436c5eeaf542ac9f66e00e63e1c623bbaa20" },
+    { WALLY_SIGHASH_ALL,
+      "38589778212a7b41b03f6ff3ad16a49d7112674485a73ffaa1e6fc595498783d" },
+    /* ANYONECANPAY includes the output flag byte of the signing input only */
+    { WALLY_SIGHASH_ALL | WALLY_SIGHASH_ANYONECANPAY,
+      "17ebd43104916e85d241b513f7177f932be34759e4c98ba02903f18ddba5b5cc" }
+};
+
+static bool test_pegin_issuance_taproot_sighash(void)
+{
+    static const char *spk_hex = "51203333333333333333333333333333333333333333333333333333333333333333";
+    static const char *asset_hex = "0125b251070e29ca19043cf33ccd7324e2ddab03ecc4ae0b5e77c4fc0e5cf6c95a";
+    static const char *value_hex = "01000000003b9aca00";
+    unsigned char spk[34], asset[33], value[9], genesis[SHA256_LEN], hash[SHA256_LEN];
+    struct wally_map *scripts, *assets, *values;
+    struct wally_tx *tx;
+    size_t written, i;
+    bool ok = true;
+
+    check_ret(wally_hex_to_bytes(spk_hex, spk, sizeof(spk), &written));
+    check_ret(wally_hex_to_bytes(asset_hex, asset, sizeof(asset), &written));
+    check_ret(wally_hex_to_bytes(value_hex, value, sizeof(value), &written));
+    memset(genesis, 0x44, sizeof(genesis));
+
+    check_ret(wally_map_init_alloc(1, NULL, &scripts));
+    check_ret(wally_map_init_alloc(1, NULL, &assets));
+    check_ret(wally_map_init_alloc(1, NULL, &values));
+    check_ret(wally_map_add_integer(scripts, 0, spk, sizeof(spk)));
+    check_ret(wally_map_add_integer(assets, 0, asset, sizeof(asset)));
+    check_ret(wally_map_add_integer(values, 0, value, sizeof(value)));
+
+    check_ret(wally_tx_from_hex(pegin_issuance_hex,
+                                WALLY_TX_FLAG_USE_WITNESS | WALLY_TX_FLAG_USE_ELEMENTS,
+                                &tx));
+
+    for (i = 0; i < sizeof(pegin_issuance_taproot_cases) / sizeof(pegin_issuance_taproot_cases[0]); ++i) {
+        char *hash_hex;
+        check_ret(wally_tx_get_input_signature_hash(tx, 0, scripts, assets, values,
+                                                    NULL, 0, 0, WALLY_NO_CODESEPARATOR,
+                                                    NULL, 0, genesis, sizeof(genesis),
+                                                    pegin_issuance_taproot_cases[i].sighash,
+                                                    WALLY_SIGTYPE_SW_V1, NULL,
+                                                    hash, sizeof(hash)));
+        check_ret(wally_hex_from_bytes(hash, sizeof(hash), &hash_hex));
+        if (strcmp(hash_hex, pegin_issuance_taproot_cases[i].hash_hex))
+            ok = false;
+        wally_free_string(hash_hex);
+    }
+
+    wally_tx_free(tx);
+    wally_map_free(scripts);
+    wally_map_free(assets);
+    wally_map_free(values);
+    return ok;
 }
 
 static bool test_tx_parse(void)
 {
     return tx_roundtrip(asset_issuance_hex, asset_issuance_sighash_hex) &&
            tx_roundtrip(wit_hex, wit_sighash_hex) && tx_coinbase(coinbase_hex) &&
-           tx_pegin(pegin_hex, pegin_wit_hex, sizeof(pegin_wit_hex) / sizeof(pegin_wit_hex[0]));
+           tx_pegin_issuance(pegin_issuance_hex, pegin_issuance_txid_hex,
+                             pegin_wit_hex, sizeof(pegin_wit_hex) / sizeof(pegin_wit_hex[0]));
 }
 
 int main(void)
@@ -305,6 +379,7 @@ int main(void)
 #define RUN(t) if (!t()) { printf(#t " test_tx() test failed!\n"); tests_ok = false; }
 
     RUN(test_tx_parse);
+    RUN(test_pegin_issuance_taproot_sighash);
 
     return tests_ok ? 0 : 1;
 }
