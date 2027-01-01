@@ -4377,6 +4377,25 @@ static uint32_t taproot_sig_sighash(const unsigned char *sig, size_t sig_len)
     return sig_len == EC_SIGNATURE_LEN + 1 ? sig[EC_SIGNATURE_LEN] : WALLY_SIGHASH_DEFAULT;
 }
 
+static bool taproot_sighash_matches(uint32_t sighash_type,
+                                    const unsigned char *sig, size_t sig_len)
+{
+    uint32_t sig_sighash;
+
+    if (!sighash_type) {
+        /* TODO: We don't yet differentiate between no-sighash-given
+         * and DEFAULT, so we can't validate DEFAULT here */
+        return true;
+    } else if (sighash_type & ~0xffu)
+        return false; /* Invalid */
+
+    sig_sighash = taproot_sig_sighash(sig, sig_len);
+    if (sig_sighash == WALLY_SIGHASH_DEFAULT)
+        sig_sighash = WALLY_SIGHASH_ALL;
+
+    return sig_sighash == sighash_type;
+}
+
 static int psbt_combine_sigs(struct wally_psbt *psbt, const struct wally_psbt *src)
 {
     int ret = WALLY_OK;
@@ -5586,7 +5605,8 @@ static bool finalize_p2tr(struct wally_psbt_input *input)
     sig = wally_map_get_integer(&input->psbt_fields, PSBT_IN_TAP_KEY_SIG);
 
     /* TODO support tapleaf spends input->taproot_leaf_signatures */
-    if (!sig ||
+    if (!sig || !sig->value || !sig->value_len ||
+        !taproot_sighash_matches(input->sighash, sig->value, sig->value_len) ||
         wally_witness_p2tr_from_sig(sig->value, sig->value_len,
                                     &input->final_witness) != WALLY_OK)
         return false;
