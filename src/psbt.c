@@ -2874,6 +2874,10 @@ static int pull_psbt_output(const struct wally_psbt *psbt,
             case PSBT_OUT_SCRIPT:
                 ret = pull_output_varbuf(cursor, max, result,
                                          wally_psbt_output_set_script);
+                if (ret == WALLY_OK && !is_pset && !result->script_len) {
+                    /* Require non-empty script for PSBT */
+                    keyset &= ~PSBT_FT(PSBT_OUT_SCRIPT);
+                }
                 break;
             case PSBT_OUT_REDEEM_SCRIPT:
             case PSBT_OUT_WITNESS_SCRIPT:
