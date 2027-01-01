@@ -945,6 +945,61 @@ static void check_explicit_utxo(const struct wally_psbt *psbt_in)
     wally_psbt_free(psbt);
     wally_tx_output_free(witness_utxo);
 }
+
+static void check_pset_issuance(const struct wally_psbt *psbt_in)
+{
+    struct wally_psbt *psbt = checked_clone(psbt_in);
+    struct wally_psbt_input *in = &psbt->inputs[0];
+    struct wally_tx *tx = NULL;
+    unsigned char id[WALLY_TXHASH_LEN], *bytes;
+    const uint64_t amount = in->issuance_amount;
+    size_t len, written;
+
+    /* With amounts, an issuance input should be extracted */
+    if (wally_psbt_extract(psbt, WALLY_PSBT_EXTRACT_NON_FINAL, &tx) != WALLY_OK ||
+        !(tx->inputs[0].features & WALLY_TX_IS_ISSUANCE))
+        fail("Complete issuance fields failed to extract");
+    wally_tx_free(tx);
+    tx = NULL;
+
+    /* Without amounts, building the tx must fail */
+    if (wally_psbt_input_set_issuance_amount(in, 0) != WALLY_OK ||
+        wally_psbt_input_set_inflation_keys(in, 0) != WALLY_OK ||
+        wally_psbt_input_clear_issuance_amount_commitment(in) != WALLY_OK ||
+        wally_psbt_input_clear_inflation_keys_commitment(in) != WALLY_OK)
+        fail("Failed to clear issuance amounts");
+    if (wally_psbt_extract(psbt, WALLY_PSBT_EXTRACT_NON_FINAL, &tx) != WALLY_EINVAL || tx)
+        fail("Extracted issuance without amounts");
+    if (wally_psbt_get_id(psbt, 0, id, sizeof(id)) != WALLY_EINVAL)
+        fail("Computed the id of an issuance without amounts");
+
+    /* The PSET is still serializable, it just can't be extracted */
+    if (wally_psbt_get_length(psbt, 0, &len) != WALLY_OK || !(bytes = malloc(len)) ||
+        wally_psbt_to_bytes(psbt, 0, bytes, len, &written) != WALLY_OK ||
+        written != len)
+        fail("Failed to serialize a PSET issuance without amounts");
+    free(bytes);
+
+    /* Restoring the amount makes it extractable again. The amount that is
+     * not present must be null, and not an (invalid) explicit zero */
+    if (wally_psbt_input_set_issuance_amount(in, amount) != WALLY_OK ||
+        wally_psbt_extract(psbt, WALLY_PSBT_EXTRACT_NON_FINAL, &tx) != WALLY_OK ||
+        !(tx->inputs[0].features & WALLY_TX_IS_ISSUANCE) ||
+        tx->inputs[0].issuance_amount_len != WALLY_TX_ASSET_CT_VALUE_UNBLIND_LEN ||
+        tx->inputs[0].inflation_keys_len)
+        fail("Failed to extract issuance");
+    wally_tx_free(tx);
+    tx = NULL;
+    if (wally_psbt_input_set_issuance_amount(in, 0) != WALLY_OK ||
+        wally_psbt_input_set_inflation_keys(in, amount) != WALLY_OK ||
+        wally_psbt_extract(psbt, WALLY_PSBT_EXTRACT_NON_FINAL, &tx) != WALLY_OK ||
+        !(tx->inputs[0].features & WALLY_TX_IS_ISSUANCE) ||
+        tx->inputs[0].issuance_amount_len ||
+        tx->inputs[0].inflation_keys_len != WALLY_TX_ASSET_CT_VALUE_UNBLIND_LEN)
+        fail("Failed to extract inflation keys only issuance");
+    wally_tx_free(tx);
+    wally_psbt_free(psbt);
+}
 #endif /* BUILD_ELEMENTS */
 
 int main(void)
@@ -953,6 +1008,8 @@ int main(void)
     bool tested_prevout_setters = false;
 #ifdef BUILD_ELEMENTS
     bool tested_explicit = false;
+    bool tested_issuance = false;
+    size_t nonce_len = 0;
 #endif
 
     for (i = 0; i < sizeof(invalid_psbts) / sizeof(invalid_psbts[0]); i++) {
@@ -1005,6 +1062,15 @@ int main(void)
             check_output_blinding_combine_failure(psbt);
             tested_explicit = true; /* Only test once */
         }
+
+        if (!tested_issuance && valid_psbts[i].is_pset && psbt->num_inputs &&
+            psbt->inputs[0].issuance_amount &&
+            wally_psbt_input_get_issuance_blinding_nonce_len(&psbt->inputs[0],
+                                                             &nonce_len) == WALLY_OK &&
+            nonce_len) {
+            check_pset_issuance(psbt);
+            tested_issuance = true; /* Only test once */
+        }
 #endif
 
         if (valid_psbts[i].is_pset) {
@@ -1036,6 +1102,8 @@ int main(void)
 #ifdef BUILD_ELEMENTS
     if (!tested_explicit)
         fail("No corpus PSET carries an explicit amount and both utxos");
+    if (!tested_issuance)
+        fail("No corpus PSET carries an issuance");
 #endif
 
     wally_cleanup(0);

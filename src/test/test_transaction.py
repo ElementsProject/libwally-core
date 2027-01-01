@@ -71,12 +71,15 @@ class TransactionTests(unittest.TestCase):
             ]:
             self.assertEqual(WALLY_EINVAL, wally_tx_from_hex(*args))
 
-        # No-input/no-output transactions
-        for tx_hex in [
-             TX_FAKE_HEX[:9]+utf8('0')+TX_FAKE_HEX[92:],   # No inputs
-             TX_FAKE_HEX[:93]+utf8('0')+TX_FAKE_HEX[112:], # No outputs
+        # No-input/no-output transactions. A tx with no inputs must be
+        # decoded as a legacy tx: its zero input count is also the BIP 144
+        # marker, and Core rejects the resulting witness serialization as
+        # having a "Superfluous witness record" (no witnesses to write).
+        for tx_hex, tx_flags in [
+             (TX_FAKE_HEX[:9]+utf8('0')+TX_FAKE_HEX[92:],   PRE_BIP144), # No inputs
+             (TX_FAKE_HEX[:93]+utf8('0')+TX_FAKE_HEX[112:], 0),          # No outputs
             ]:
-            self.assertEqual(WALLY_OK, wally_tx_from_hex(tx_hex, 0, tx_out))
+            self.assertEqual(WALLY_OK, wally_tx_from_hex(tx_hex, tx_flags, tx_out))
             # Partial transactions cannot be dumped by default
             self.assertEqual(WALLY_EINVAL, wally_tx_to_hex(tx_out, 0)[0])
             # Check the partial transaction can be cloned
@@ -898,6 +901,59 @@ class TransactionTests(unittest.TestCase):
             ret = wally_tx_get_input_signature_hash(*args)
             self.assertEqual(ret, WALLY_EINVAL)
 
+    def test_elements_taproot_non_issuance_rangeproofs(self):
+        """Tests taproot signature hashes commit to all issuance rangeproofs"""
+        if not wally_is_elements_build()[1]:
+            self.skipTest('Elements support not enabled')
+
+        # Input 1 is not an issuance, but has issuance amount and inflation
+        # keys rangeproofs in its witness. Elements commits to these in
+        # sha_issuance_rangeproofs regardless (GetIssuanceRangeproofsSHA256).
+        # Expected hashes are from TaprootSignatureHash() in the Elements
+        # functional test framework (test_framework/script.py).
+        tx_hex = '0200000001021d4a79f38eff9c3c258ea1a98000d94707d5f57f2ccad03081ffd5632e54521e0100000000fdffffffd833b28fe67098b4891319d6cdfbb5bd36be54d916189376d314eac8c889f91b0200000000fdffffff010159ef870ed4d7c5f967c095f29b873f38927867bc23c4cd6203f2fc080d7ea10a014571a0c6eb8df91f0001510000000000000108cc4053323d31d2f00005168dc742880678343931121400000000'
+        tx = self.tx_deserialize_hex(tx_hex, True)
+        self.assertEqual(0, tx.inputs[1].features & 0x2) # Not an issuance
+        self.assertEqual(5, tx.inputs[1].issuance_amount_rangeproof_len)
+        self.assertEqual(6, tx.inputs[1].inflation_keys_rangeproof_len)
+
+        scripts, assets, values = [pointer(wally_map()) for i in range(3)]
+        for m in (scripts, assets, values):
+            self.assertEqual(WALLY_OK, wally_map_init_alloc(2, None, m))
+        for i, (script, asset, value) in enumerate([
+            ('5120ab80c561f7fb93b6bb996a7d814499d6e21a789f6a4b8a464974df3004977c12',
+             '010904bc240217a8e01b8234ad15c76c2a1bf3aa624875e07d88b1d1c46631e0d4',
+             '01292a26060cf5de3b'),
+            ('512016db865250e931c647f85ec1b9ffae7afcbfc4c7a78664818866f8de4160f8bf',
+             '01e08fd7b4a84fec1446ac1a25235cedc8b20c36e9d3969f8f9aad940e8705dbb8',
+             '01a66dd84048dde6df'),
+        ]):
+            for m, v in ((scripts, script), (assets, asset), (values, value)):
+                v, v_len = make_cbuffer(v)
+                self.assertEqual(WALLY_OK, wally_map_add_integer(m, i, v, v_len))
+
+        genesis, genesis_len = make_cbuffer('44' * 32)
+        out, out_len = make_cbuffer('00' * 32)
+        for index, sighash, expected in [
+            (0, 0x00, '5cf0b803f86b14bef6582562dbef667d1ae8fc2fc1e8f3eb676e0346d5ec124f'),
+            (0, 0x01, '88a70eb8532b52acc6f5bae3ff5d2eb24e6e5b7f78bb18b445bbfef91c40e7be'),
+            (0, 0x02, 'ee5d9211588c49c2b12fbd457bc808d124ca11a0c9bd65deff706d98785fa9a5'),
+            (0, 0x03, 'e06dbe2803e4a009d52e7bf3e2bdcffcf89812077a84b9c4146e3fdb88495476'),
+            (0, 0x81, '83fc35bd2fe885eb5d1c43ba6743648d52e3827de2de7705ab5218cb03071aaf'),
+            (1, 0x00, '53cd48c1ed5a88a9d1734114ff7c037364fbc26fab86958cde285dd9dbb3d7d0'),
+            (1, 0x01, '1492765d4c81b1a9cfc0a85d25f6c9acc0e63a12818618e208c495566f01ffe4'),
+            (1, 0x02, '0daab043fbe098257a6d2d319f17236710013e7f63a40485bcce7406cd0a8be4'),
+            (1, 0x81, 'a345c693d429a1af72bb4f993119cba771a5364fed435c483a7f31845dad99b3'),
+        ]:
+            ret = wally_tx_get_input_signature_hash(
+                tx, index, scripts, assets, values, None, 0, 0, 0xffffffff,
+                None, 0, genesis, genesis_len, sighash, SIGTYPE_SW_V1,
+                None, out, out_len)
+            self.assertEqual((ret, h(out[:out_len])), (WALLY_OK, utf8(expected)))
+
+        for m in (scripts, assets, values):
+            self.assertEqual(WALLY_OK, wally_map_free(m))
+
     def test_get_elements_legacy_signature_hash(self):
         """Tests for computing pre-segwit Elements signature hashes"""
         if not wally_is_elements_build()[1]:
@@ -1040,6 +1096,19 @@ class TransactionTests(unittest.TestCase):
             self.assertEqual((WALLY_OK, length * 4), wally_tx_get_weight(tx))
             self.assertEqual(WALLY_OK, wally_tx_free(tx))
 
+        def check_tx_unserializable(txin=None, txout=None):
+            """Check that a tx holding the given input/output cannot be written"""
+            tx = pointer(wally_tx())
+            self.assertEqual(WALLY_OK, wally_tx_init_alloc(TX_MAX_VERSION, 0, 0, 0, tx))
+            if txin is not None:
+                self.assertEqual(WALLY_OK, wally_tx_add_input(tx, txin))
+            if txout is not None:
+                self.assertEqual(WALLY_OK, wally_tx_add_output(tx, txout))
+            self.assertEqual((WALLY_EINVAL, 0), wally_tx_get_length(tx, flags))
+            self.assertEqual((WALLY_EINVAL, 0), wally_tx_get_weight(tx))
+            self.assertEqual((WALLY_EINVAL, 0), wally_tx_to_bytes(tx, flags, None, 0))
+            self.assertEqual(WALLY_OK, wally_tx_free(tx))
+
         for hex_in, valid in values:
             ct, ct_len = make_cbuffer(hex_in)
             expected = WALLY_OK if valid else WALLY_EINVAL
@@ -1061,7 +1130,11 @@ class TransactionTests(unittest.TestCase):
                     None, 0, None, 0, amount, amount_len, keys, keys_len,
                     None, 0, None, 0, None, 0))
             if valid:
-                check_tx_serializes(ct, 3, txin=txin, txout=txout)
+                if ct is not None:
+                    check_tx_serializes(ct, 3, txin=txin, txout=txout)
+                else:
+                    # With both issuance amounts null serializing fails
+                    check_tx_unserializable(txin=txin, txout=txout)
 
         for hex_in, valid in assets:
             ct, ct_len = make_cbuffer(hex_in)
@@ -1091,7 +1164,7 @@ class TransactionTests(unittest.TestCase):
         # prefix, or with a mismatched pointer/length pair
         self.assertEqual(WALLY_OK, wally_tx_init_alloc(TX_MAX_VERSION, 0, 0, 0, raw_tx))
         self.assertEqual(WALLY_OK, wally_tx_add_elements_raw_input(
-            raw_tx, txhash, txhash_len, 0x80000000, 0xffffffff, None, 0, None,
+            raw_tx, txhash, txhash_len, 0, 0xffffffff, None, 0, None,
             txhash, txhash_len, None, 0, *make_cbuffer(values[0][0]),
             *make_cbuffer(values[0][0]), None, 0, None, 0, None, 0))
         self.assertEqual(WALLY_OK, wally_tx_add_elements_raw_output(
@@ -1173,6 +1246,384 @@ class TransactionTests(unittest.TestCase):
 
         self.assertEqual(malloc_fail_loop(check_clone), WALLY_OK)
         wally_tx_input_free(src)
+
+    def test_elements_raw_input_features(self):
+        """Tests that adding raw Elements inputs sets issuance/peg-in features"""
+        if not wally_is_elements_build()[1]:
+            self.skipTest('Elements support not enabled')
+
+        IS_ISSUANCE, IS_PEGIN = 0x02, 0x04 # WALLY_TX_IS_ISSUANCE/WALLY_TX_IS_PEGIN
+        ISSUANCE_FLAG, PEGIN_FLAG = 0x80000000, 0x40000000
+        txhash, txhash_len = make_cbuffer('11' * 32)
+        nonce, nonce_len = make_cbuffer('22' * 32)
+        value, value_len = make_cbuffer('010000000000000001')
+        pegin_witness = pointer(wally_tx_witness_stack())
+        self.assertEqual(WALLY_OK, wally_tx_witness_stack_init_alloc(1, pegin_witness))
+        self.assertEqual(WALLY_OK, wally_tx_witness_stack_add(pegin_witness, value, value_len))
+        empty_witness = pointer(wally_tx_witness_stack())
+        self.assertEqual(WALLY_OK, wally_tx_witness_stack_init_alloc(0, empty_witness))
+
+        # The issuance feature is set from the issuance data given: the
+        # issuance flag does not need to be passed in the utxo index, but
+        # is respected if it is. The peg-in feature is only set from the
+        # peg-in flag: passing a peg-in witness does not make the input a
+        # peg-in. Both flags are always masked out of the index.
+        for flags in [0, ISSUANCE_FLAG, PEGIN_FLAG, ISSUANCE_FLAG | PEGIN_FLAG]:
+            for amount, keys, pegin, expected in [
+                (False, False, None,          0),
+                (True,  False, None,          IS_ISSUANCE),
+                (False, True,  None,          IS_ISSUANCE),
+                (True,  True,  None,          IS_ISSUANCE),
+                (False, False, pegin_witness, 0),
+                (True,  False, pegin_witness, IS_ISSUANCE),
+                (False, False, empty_witness, 0),
+            ]:
+                if flags & ISSUANCE_FLAG:
+                    expected |= IS_ISSUANCE
+                if flags & PEGIN_FLAG:
+                    expected |= IS_PEGIN
+                tx = pointer(wally_tx())
+                self.assertEqual(WALLY_OK, wally_tx_init_alloc(2, 0, 1, 1, tx))
+                self.assertEqual(WALLY_OK, wally_tx_add_elements_raw_input(
+                    tx, txhash, txhash_len, 5 | flags, 0xffffffff, None, 0, None,
+                    nonce, nonce_len, nonce, nonce_len,
+                    value if amount else None, value_len if amount else 0,
+                    value if keys else None, value_len if keys else 0,
+                    None, 0, None, 0, pegin, 0))
+                txin = tx.contents.inputs[0]
+                self.assertEqual(5, txin.index)
+                self.assertEqual(expected, txin.features & (IS_ISSUANCE | IS_PEGIN))
+                self.assertEqual(WALLY_OK, wally_tx_free(tx))
+
+        self.assertEqual(WALLY_OK, wally_tx_witness_stack_free(pegin_witness))
+        self.assertEqual(WALLY_OK, wally_tx_witness_stack_free(empty_witness))
+
+    def test_empty_witness_stack(self):
+        """Tests that empty witness stacks are not treated as witnesses"""
+        USE_WITNESS = 0x1
+        txhash, txhash_len = make_cbuffer('11' * 32)
+        script, script_len = make_cbuffer('51')
+        asset, asset_len = make_cbuffer('01' + '22' * 32)
+        value, value_len = make_cbuffer('010000000000000001')
+        item, item_len = make_cbuffer('aa')
+
+        def make_stack(num_items):
+            stack = pointer(wally_tx_witness_stack())
+            self.assertEqual(WALLY_OK, wally_tx_witness_stack_init_alloc(num_items, stack))
+            for i in range(num_items):
+                self.assertEqual(WALLY_OK, wally_tx_witness_stack_add(stack, item, item_len))
+            return stack
+
+        empty, non_empty = make_stack(0), make_stack(1)
+
+        def make_tx(is_elements, witness, pegin_witness):
+            tx = pointer(wally_tx())
+            self.assertEqual(WALLY_OK, wally_tx_init_alloc(2, 0, 1, 1, tx))
+            if is_elements:
+                self.assertEqual(WALLY_OK, wally_tx_add_elements_raw_input(
+                    tx, txhash, txhash_len, 0, 0xffffffff, None, 0, witness,
+                    None, 0, None, 0, None, 0, None, 0, None, 0, None, 0, pegin_witness, 0))
+                self.assertEqual(WALLY_OK, wally_tx_add_elements_raw_output(
+                    tx, script, script_len, asset, asset_len, value, value_len,
+                    None, 0, None, 0, None, 0, 0))
+            else:
+                self.assertEqual(WALLY_OK, wally_tx_add_raw_input(
+                    tx, txhash, txhash_len, 0, 0xffffffff, None, 0, witness, 0))
+                self.assertEqual(WALLY_OK, wally_tx_add_raw_output(tx, 1, script, script_len, 0))
+            return tx
+
+        cases = [(False, None, None)]
+        if wally_is_elements_build()[1]:
+            cases.extend([(True, None, None), (True, None, empty), (True, empty, empty)])
+
+        for is_elements, _, pegin_witness in cases:
+            # A tx without any witness stacks
+            no_wit_tx = make_tx(is_elements, None, None)
+            ret, no_wit_hex = wally_tx_to_hex(no_wit_tx, USE_WITNESS)
+            self.assertEqual(WALLY_OK, ret)
+            ret, no_wit_weight = wally_tx_get_weight(no_wit_tx)
+            self.assertEqual(WALLY_OK, ret)
+            ret, no_wit_len = wally_tx_get_length(no_wit_tx, USE_WITNESS)
+            self.assertEqual(WALLY_OK, ret)
+
+            # The same tx with empty witness stacks does not have a witness:
+            # it is counted, serialized and weighed identically
+            tx = make_tx(is_elements, empty, pegin_witness)
+            self.assertEqual((WALLY_OK, 0), wally_tx_get_witness_count(tx))
+            self.assertEqual((WALLY_OK, no_wit_hex), wally_tx_to_hex(tx, USE_WITNESS))
+            self.assertEqual((WALLY_OK, no_wit_len), wally_tx_get_length(tx, USE_WITNESS))
+            self.assertEqual((WALLY_OK, no_wit_weight), wally_tx_get_weight(tx))
+            self.assertEqual(WALLY_OK, wally_tx_free(tx))
+
+            # A non-empty witness stack is a witness
+            tx = make_tx(is_elements, non_empty, pegin_witness)
+            self.assertEqual((WALLY_OK, 1), wally_tx_get_witness_count(tx))
+            ret, wit_hex = wally_tx_to_hex(tx, USE_WITNESS)
+            self.assertEqual(WALLY_OK, ret)
+            self.assertNotEqual(no_wit_hex, wit_hex)
+            ret, wit_weight = wally_tx_get_weight(tx)
+            self.assertEqual(WALLY_OK, ret)
+            self.assertTrue(wit_weight > no_wit_weight)
+            self.assertEqual(WALLY_OK, wally_tx_free(tx))
+            self.assertEqual(WALLY_OK, wally_tx_free(no_wit_tx))
+
+        self.assertEqual(WALLY_OK, wally_tx_witness_stack_free(empty))
+        self.assertEqual(WALLY_OK, wally_tx_witness_stack_free(non_empty))
+
+    def elements_tx_hex(self, flag='00', index='00000000', txhash='11' * 32,
+                        issuance='', asset='01' + '22' * 32,
+                        value='010000000000000001', witness=''):
+        """Make a serialized 1 input, 1 output Elements tx"""
+        return ('02000000' + flag +
+                '01' + txhash + index + '00' + 'ffffffff' + issuance +
+                '01' + asset + value + '00' + '0151' +
+                '00000000' + witness)
+
+    def test_elements_superfluous_witness(self):
+        """Tests for Elements txs with a witness flag but no witnesses"""
+        if not wally_is_elements_build()[1]:
+            self.skipTest('Elements support not enabled')
+
+        flags = USE_ELEMENTS | USE_WITNESS
+        # Input: issuance amount/inflation keys rangeproofs, script witness
+        # and peg-in witness. Output: surjection proof and rangeproof.
+        empty_in, empty_out = '00000000', '0000'
+
+        # With the witness flag set, at least one witness must be non-empty
+        tx_hex = self.elements_tx_hex(flag='01', witness=empty_in + empty_out)
+        self.assertEqual(WALLY_EINVAL, wally_tx_from_hex(utf8(tx_hex), flags, pointer(wally_tx())))
+        raw, raw_len = make_cbuffer(tx_hex)
+        self.assertEqual(WALLY_EINVAL, wally_tx_from_bytes(raw, raw_len, flags, pointer(wally_tx())))
+
+        for witness in [
+            '01aa' + '00' + '00' + '00' + empty_out,     # Issuance amount rangeproof
+            '00' + '01aa' + '00' + '00' + empty_out,     # Inflation keys rangeproof
+            '00' + '00' + '0101aa' + '00' + empty_out,   # Script witness
+            '00' + '00' + '00' + '0101aa' + empty_out,   # Peg-in witness
+            empty_in + '01aa' + '00',                    # Surjection proof
+            empty_in + '00' + '01aa',                    # Rangeproof
+        ]:
+            tx_hex = self.elements_tx_hex(flag='01', witness=witness)
+            tx = pointer(wally_tx())
+            self.assertEqual(WALLY_OK, wally_tx_from_hex(utf8(tx_hex), flags, tx))
+            self.assertEqual((WALLY_OK, tx_hex), wally_tx_to_hex(tx, USE_WITNESS))
+            self.assertEqual(WALLY_OK, wally_tx_free(tx))
+
+        # Without the witness flag, there is no witness section
+        tx_hex = self.elements_tx_hex()
+        tx = pointer(wally_tx())
+        self.assertEqual(WALLY_OK, wally_tx_from_hex(utf8(tx_hex), flags, tx))
+        self.assertEqual((WALLY_OK, tx_hex), wally_tx_to_hex(tx, USE_WITNESS))
+        self.assertEqual(WALLY_OK, wally_tx_free(tx))
+
+    def test_elements_null_output_commitments(self):
+        """Tests for parsing Elements outputs with null assets/values"""
+        if not wally_is_elements_build()[1]:
+            self.skipTest('Elements support not enabled')
+
+        flags = USE_ELEMENTS | USE_WITNESS
+        asset, value = '01' + '22' * 32, '010000000000000001'
+        # Null output assets and values cannot be parsed. The nonce may be null.
+        for asset, value, expected in [
+            (asset, value, WALLY_OK),
+            ('00',  value, WALLY_EINVAL),
+            (asset, '00',  WALLY_EINVAL),
+            ('00',  '00',  WALLY_EINVAL),
+        ]:
+            tx_hex = self.elements_tx_hex(asset=asset, value=value)
+            for extra_flags in [0, 0x4]: # WALLY_TX_FLAG_ALLOW_PARTIAL
+                tx = pointer(wally_tx())
+                self.assertEqual(expected, wally_tx_from_hex(utf8(tx_hex), flags | extra_flags, tx))
+                raw, raw_len = make_cbuffer(tx_hex)
+                self.assertEqual(expected, wally_tx_from_bytes(raw, raw_len, flags | extra_flags, pointer(wally_tx())))
+                if expected == WALLY_OK:
+                    self.assertEqual((WALLY_OK, tx_hex), wally_tx_to_hex(tx, USE_WITNESS))
+                    self.assertEqual(WALLY_OK, wally_tx_free(tx))
+
+    def test_elements_null_outpoint_index(self):
+        """Tests for Elements inputs with an outpoint index of 0xffffffff"""
+        if not wally_is_elements_build()[1]:
+            self.skipTest('Elements support not enabled')
+
+        flags = USE_ELEMENTS | USE_WITNESS
+        IS_ISSUANCE, IS_PEGIN, IS_COINBASE = 0x2, 0x4, 0x8
+        script, script_len = make_cbuffer('51')
+        asset, asset_len = make_cbuffer('01' + '22' * 32)
+        value, value_len = make_cbuffer('010000000000000001')
+
+        # An index of 0xffffffff is never interpreted as holding issuance or
+        # peg-in flags, whether or not the txhash is all zeros (a coinbase)
+        for txhash_hex, expected_features in [('11' * 32, 0), ('00' * 32, IS_COINBASE)]:
+            tx_hex = self.elements_tx_hex(txhash=txhash_hex, index='ffffffff')
+            # Parsed
+            tx = pointer(wally_tx())
+            self.assertEqual(WALLY_OK, wally_tx_from_hex(utf8(tx_hex), flags, tx))
+            # Built
+            built = pointer(wally_tx())
+            self.assertEqual(WALLY_OK, wally_tx_init_alloc(2, 0, 1, 1, built))
+            txhash, txhash_len = make_cbuffer(txhash_hex)
+            self.assertEqual(WALLY_OK, wally_tx_add_elements_raw_input(
+                built, txhash, txhash_len, 0xffffffff, 0xffffffff, None, 0, None,
+                None, 0, None, 0, None, 0, None, 0, None, 0, None, 0, None, 0))
+            self.assertEqual(WALLY_OK, wally_tx_add_elements_raw_output(
+                built, script, script_len, asset, asset_len, value, value_len,
+                None, 0, None, 0, None, 0, 0))
+            # Initialized
+            txin = pointer(wally_tx_input())
+            self.assertEqual(WALLY_OK, wally_tx_elements_input_init_alloc(
+                txhash, txhash_len, 0xffffffff, 0xffffffff, None, 0, None,
+                None, 0, None, 0, None, 0, None, 0, None, 0, None, 0, None, txin))
+
+            for t in (tx, built):
+                self.assertEqual((WALLY_OK, tx_hex), wally_tx_to_hex(t, USE_WITNESS))
+                self.assertEqual(WALLY_OK, wally_tx_get_txid(t, *make_cbuffer('00' * 32)))
+            for i in (tx.contents.inputs[0], built.contents.inputs[0], txin.contents):
+                self.assertEqual(0xffffffff, i.index)
+                self.assertEqual(expected_features,
+                                 i.features & (IS_ISSUANCE | IS_PEGIN | IS_COINBASE))
+            self.assertEqual(WALLY_OK, wally_tx_free(tx))
+            self.assertEqual(WALLY_OK, wally_tx_free(built))
+            self.assertEqual(WALLY_OK, wally_tx_input_free(txin))
+
+        # Other indices with the top bits set do hold flags
+        issuance = '00' * 32 + '33' * 32 + '010000000000000001' + '00'
+        tx_hex = self.elements_tx_hex(index='feffffff', issuance=issuance)
+        tx = pointer(wally_tx())
+        self.assertEqual(WALLY_OK, wally_tx_from_hex(utf8(tx_hex), flags, tx))
+        self.assertEqual(0x3ffffffe, tx.contents.inputs[0].index)
+        self.assertEqual(IS_ISSUANCE | IS_PEGIN,
+                         tx.contents.inputs[0].features & (IS_ISSUANCE | IS_PEGIN | IS_COINBASE))
+        self.assertEqual((WALLY_OK, tx_hex), wally_tx_to_hex(tx, USE_WITNESS))
+        self.assertEqual(WALLY_OK, wally_tx_free(tx))
+
+    def test_elements_superfluous_issuance(self):
+        """Tests for Elements inputs with the issuance flag but no amounts"""
+        if not wally_is_elements_build()[1]:
+            self.skipTest('Elements support not enabled')
+
+        IS_ISSUANCE = 0x02 # WALLY_TX_IS_ISSUANCE
+
+        # Tx: the input has issuance flag and null issuance_amount/inflation_keys
+        tx_hex = (
+            '0200000000'            +  # version, witness flag
+            '01'                    +  # 1 input
+            '00' * 32               +  # prevout hash
+            '00000080'              +  # index 0 with OUTPOINT_ISSUANCE_FLAG
+            '0151'                  +  # scriptSig OP_TRUE
+            'ffffffff'              +  # sequence
+            '11' * 32               +  # assetBlindingNonce
+            '22' * 32               +  # assetEntropy
+            '00'                    +  # issuance amount: null
+            '00'                    +  # inflation keys: null
+            '01'                    +  # 1 output
+            '01' + 'aa' * 32        +  # explicit asset
+            '01' + '00' * 7 + '2a'  +  # explicit value 42
+            '00'                    +  # output nonce: null
+            '0151'                  +  # scriptPubKey OP_TRUE
+            '00000000')                # locktime
+        raw, raw_len = make_cbuffer(tx_hex)
+
+        # Must not parse
+        self.assertEqual(WALLY_EINVAL,
+                         wally_tx_from_hex(tx_hex, USE_ELEMENTS, pointer(wally_tx())))
+        self.assertEqual(WALLY_EINVAL,
+                         wally_tx_from_bytes(raw, raw_len, USE_ELEMENTS, pointer(wally_tx())))
+
+        # Same tx with a non-null issuance amount is valid and must round-trip.
+        # replace the null issuance amount with explicit 42.
+        issued_hex = tx_hex.replace('22' * 32 + '00',
+                                    '22' * 32 + '01' + '00' * 7 + '2a')
+        tx = self.tx_deserialize_hex(issued_hex, True)
+        txin = tx.inputs[0]
+        self.assertEqual(IS_ISSUANCE, txin.features & IS_ISSUANCE)
+        self.assertEqual(9, txin.issuance_amount_len)
+        self.assertEqual(0, txin.inflation_keys_len)
+        self.assertEqual((WALLY_OK, issued_hex), wally_tx_to_hex(tx, USE_ELEMENTS))
+
+        # Building the bad input programmatically is allowed.
+        # The bad input can't be serialized, however.
+        txhash, txhash_len = make_cbuffer('00' * 32)
+        script, script_len = make_cbuffer('51')
+        nonce, nonce_len = make_cbuffer('11' * 32)
+        entropy, entropy_len = make_cbuffer('22' * 32)
+        asset, asset_len = make_cbuffer('01' + 'aa' * 32)
+        value, value_len = make_cbuffer('01' + '00' * 7 + '2a')
+        in_p = pointer(wally_tx_input())
+        out_p = pointer(wally_tx_output())
+        self.assertEqual(WALLY_OK, wally_tx_elements_input_init_alloc(
+            txhash, txhash_len, 0, 0xffffffff, script, script_len, None,
+            nonce, nonce_len, entropy, entropy_len,
+            None, 0, None, 0, None, 0, None, 0, None, in_p))
+        self.assertEqual(WALLY_OK, wally_tx_elements_output_init_alloc(
+            script, script_len, asset, asset_len, value, value_len,
+            None, 0, None, 0, None, 0, out_p))
+        bad_tx = pointer(wally_tx())
+        self.assertEqual(WALLY_OK, wally_tx_init_alloc(2, 0, 0, 0, bad_tx))
+        self.assertEqual(WALLY_OK, wally_tx_add_input(bad_tx[0], in_p[0]))
+        self.assertEqual(WALLY_OK, wally_tx_add_output(bad_tx[0], out_p[0]))
+        for flags in (USE_ELEMENTS, USE_ELEMENTS | ALLOW_PARTIAL):
+            self.assertEqual((WALLY_EINVAL, 0), wally_tx_get_length(bad_tx[0], flags))
+            self.assertEqual((WALLY_EINVAL, 0),
+                             wally_tx_to_bytes(bad_tx[0], flags, raw, raw_len))
+        self.assertEqual((WALLY_EINVAL, 0), wally_tx_get_weight(bad_tx[0]))
+        self.assertEqual((WALLY_EINVAL, 0), wally_tx_get_vsize(bad_tx[0]))
+
+        # Signing must also fail
+        sig_out, sig_len = make_cbuffer('00' * 32)
+        for flags in (0, USE_WITNESS):
+            self.assertEqual(WALLY_EINVAL, wally_tx_get_elements_signature_hash(
+                bad_tx[0], 0, script, script_len, value, value_len,
+                0x01, flags, sig_out, sig_len))
+
+        values = pointer(wally_map())
+        self.assertEqual(WALLY_OK, wally_map_init_alloc(1, None, values))
+        self.assertEqual(WALLY_OK, wally_map_add_integer(values, 0, value, value_len))
+        self.assertEqual(WALLY_EINVAL, wally_tx_get_input_signature_hash(
+            bad_tx[0], 0, None, None, values, script, script_len,
+            0, 0xffffffff, None, 0, None, 0, 0x01, SIGTYPE_PRE_SW,
+            None, sig_out, sig_len))
+
+        # Filling in one issuance amount makes the input a valid
+        # (re-)issuance: the very same transaction becomes writable
+        # again, and matches the issued_hex vector above
+        self.assertEqual(WALLY_OK,
+                         wally_tx_input_set_issuance_amount(bad_tx[0].inputs[0], value, value_len))
+        self.assertEqual((WALLY_OK, issued_hex), wally_tx_to_hex(bad_tx[0], USE_ELEMENTS))
+
+        # … and it can be signed again: the resulting signature hash
+        # must match the one for the identical parsed transaction
+        self.assertEqual(WALLY_OK, wally_tx_get_elements_signature_hash(
+            bad_tx[0], 0, script, script_len, value, value_len, 0x01, 0, sig_out, sig_len))
+        issued_tx = self.tx_deserialize_hex(issued_hex, True)
+        other_out, other_len = make_cbuffer('00' * 32)
+        self.assertEqual(WALLY_OK, wally_tx_get_elements_signature_hash(
+            issued_tx, 0, script, script_len, value, value_len, 0x01, 0, other_out, other_len))
+        self.assertEqual(sig_out[:sig_len], other_out[:other_len])
+
+        # … and once completed, the engine produces that same hash
+        self.assertEqual(WALLY_OK, wally_tx_get_input_signature_hash(
+            bad_tx[0], 0, None, None, values, script, script_len,
+            0, 0xffffffff, None, 0, None, 0, 0x01, SIGTYPE_PRE_SW,
+            None, sig_out, sig_len))
+        self.assertEqual(sig_out[:sig_len], other_out[:other_len])
+        self.assertEqual(WALLY_OK, wally_map_free(values))
+        self.assertEqual(WALLY_OK, wally_tx_free(bad_tx))
+
+        # Coinbase inputs never carry an issuance and are unaffected
+        cb_in_p = pointer(wally_tx_input())
+        self.assertEqual(WALLY_OK, wally_tx_elements_input_init_alloc(
+            txhash, txhash_len, 0xffffffff, 0xffffffff, script, script_len, None,
+            None, 0, None, 0, None, 0, None, 0, None, 0, None, 0, None, cb_in_p))
+        self.assertEqual(8, cb_in_p[0].features & 0x8) # WALLY_TX_IS_COINBASE
+        self.assertEqual(0, cb_in_p[0].features & IS_ISSUANCE)
+        cb_tx = pointer(wally_tx())
+        self.assertEqual(WALLY_OK, wally_tx_init_alloc(2, 0, 0, 0, cb_tx))
+        self.assertEqual(WALLY_OK, wally_tx_add_input(cb_tx[0], cb_in_p[0]))
+        self.assertEqual(WALLY_OK, wally_tx_add_output(cb_tx[0], out_p[0]))
+        ret, cb_hex = wally_tx_to_hex(cb_tx[0], USE_ELEMENTS)
+        self.assertEqual(WALLY_OK, ret)
+        self.assertEqual((WALLY_OK, cb_hex), wally_tx_to_hex(self.tx_deserialize_hex(cb_hex, True), USE_ELEMENTS))
+        self.assertEqual(WALLY_OK, wally_tx_free(cb_tx))
 
 
 if __name__ == '__main__':

@@ -3,6 +3,7 @@
 
 #include <include/wally_map.h>
 #include <include/wally_script.h>
+#include <include/wally_transaction.h>
 #include "ccan/ccan/crypto/sha256/sha256.h"
 
 /* Suggested initial size of a signing cache to avoid re-allocations */
@@ -36,5 +37,11 @@ int bip341_tapbranch_hash(const unsigned char *lhs, size_t lhs_len,
 int bip341_tapleaf_hash(unsigned char leaf_version,
                         const unsigned char *script, size_t script_len,
                         bool is_elements, unsigned char *bytes_out, size_t len) WARN_UNUSED_RESULT;
+
+/* Returns true if a tx passes all validation checks required to serialize,
+ * weigh, sign or compute its txid. Pass WALLY_TX_FLAG_ALLOW_PARTIAL in
+ * 'flags' to allow txs with no inputs and/or outputs. Defined in transaction.c.
+ */
+bool tx_is_fully_valid(const struct wally_tx *tx, uint32_t flags) WARN_UNUSED_RESULT;
 
 #endif /* LIBWALLY_CORE_TX_IO_H */

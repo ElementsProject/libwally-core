@@ -1960,7 +1960,8 @@ static int psbt_input_from_tx_input(struct wally_psbt *psbt,
     if (!is_pset && (txin->index & ~WALLY_TX_INDEX_MASK))
         return WALLY_EINVAL; /* Can't possibly be valid for v2 */
     memcpy(dst->txhash, txin->txhash, WALLY_TXHASH_LEN);
-    dst->index = is_pset ? txin->index & WALLY_TX_INDEX_MASK : txin->index;
+    dst->index = is_pset && txin->index != 0xffffffff
+                 ? txin->index & WALLY_TX_INDEX_MASK : txin->index;
     dst->sequence = txin->sequence;
 
     if (psbt->version == PSBT_2) {
@@ -2399,6 +2400,8 @@ static int pull_tx_output(const unsigned char **cursor, size_t *max,
             !pull_commitment(&val, &val_len, &nonce, &nonce_len,
                              confidential_nonce_length_from_bytes))
             return WALLY_EINVAL;
+        if (!asset || !value)
+            return WALLY_EINVAL; /* Elements: "Confidential values may not be null" */
 
         /* Note unlike non-Elements, script can be empty for fee outputs */
         pull_varint_buff(&val, &val_len, &script, &script_len);
@@ -2676,7 +2679,8 @@ static int pull_psbt_input(struct wally_psbt *psbt,
                 break;
             case PSBT_IN_OUTPUT_INDEX:
                 result->index = pull_le32_subfield(cursor, max);
-                if (result->index & ~WALLY_TX_INDEX_MASK)
+                if ((result->index & ~WALLY_TX_INDEX_MASK) &&
+                    !(is_pset && result->index == 0xffffffff))
                     ret = WALLY_EINVAL; /* Can't possibly be valid */
                 break;
             case PSBT_IN_SEQUENCE:
@@ -2870,6 +2874,10 @@ static int pull_psbt_output(const struct wally_psbt *psbt,
             case PSBT_OUT_SCRIPT:
                 ret = pull_output_varbuf(cursor, max, result,
                                          wally_psbt_output_set_script);
+                if (ret == WALLY_OK && !is_pset && !result->script_len) {
+                    /* Require non-empty script for PSBT */
+                    keyset &= ~PSBT_FT(PSBT_OUT_SCRIPT);
+                }
                 break;
             case PSBT_OUT_REDEEM_SCRIPT:
             case PSBT_OUT_WITNESS_SCRIPT:
@@ -4369,6 +4377,25 @@ static uint32_t taproot_sig_sighash(const unsigned char *sig, size_t sig_len)
     return sig_len == EC_SIGNATURE_LEN + 1 ? sig[EC_SIGNATURE_LEN] : WALLY_SIGHASH_DEFAULT;
 }
 
+static bool taproot_sighash_matches(uint32_t sighash_type,
+                                    const unsigned char *sig, size_t sig_len)
+{
+    uint32_t sig_sighash;
+
+    if (!sighash_type) {
+        /* TODO: We don't yet differentiate between no-sighash-given
+         * and DEFAULT, so we can't validate DEFAULT here */
+        return true;
+    } else if (sighash_type & ~0xffu)
+        return false; /* Invalid */
+
+    sig_sighash = taproot_sig_sighash(sig, sig_len);
+    if (sig_sighash == WALLY_SIGHASH_DEFAULT)
+        sig_sighash = WALLY_SIGHASH_ALL;
+
+    return sig_sighash == sighash_type;
+}
+
 static int psbt_combine_sigs(struct wally_psbt *psbt, const struct wally_psbt *src)
 {
     int ret = WALLY_OK;
@@ -4480,28 +4507,33 @@ static int psbt_build_input(const struct wally_psbt_input *src,
         struct wally_map_item issuance_amount_item = { NULL, 0, issuance_amount, sizeof(issuance_amount) };
         struct wally_map_item inflation_keys_item = { NULL, 0, inflation_keys, sizeof(inflation_keys) };
         uint32_t src_index = src->index;
+        const bool has_issuance = src->issuance_amount || src->inflation_keys ||
+                                  issuance_amount_commitment || inflation_keys_commitment;
 
-        if (src->issuance_amount || src->inflation_keys || issuance_amount_commitment || inflation_keys_commitment)
-            src_index |= WALLY_TX_ISSUANCE_FLAG;
+        if (!has_issuance && (issuance_blinding_nonce || issuance_asset_entropy)) {
+            /* Under elements, an issuance with both amounts null is invalid */
+            return WALLY_EINVAL; /* Elements: "Superfluous issuance record" */
+        }
 
-        if (src->pegin_witness)
-            src_index |= WALLY_TX_PEGIN_FLAG; /* Derived from pegin witness alone */
+        /* Elements: the input is a peg-in if peg-in witness is not empty */
+        if (src->pegin_witness && src->pegin_witness->num_items)
+            src_index |= WALLY_TX_PEGIN_FLAG;
 
         /* FIXME: Pegin parameters need to be set for pegins to work */
         /* NOTE: This is an area of PSET that needs improvement */
 
-        if ((src->issuance_amount || src->inflation_keys) &&
-            (unblinded || (!issuance_amount_commitment && !inflation_keys_commitment))) {
-            /* We do not have issuance commitments, or the unblinded flag
-             * has been given: Use the unblinded amounts */
+        if (src->issuance_amount && (unblinded || !issuance_amount_commitment)) {
             if (wally_tx_confidential_value_from_satoshi(src->issuance_amount,
                                                          issuance_amount,
-                                                         sizeof(issuance_amount)) != WALLY_OK ||
-                wally_tx_confidential_value_from_satoshi(src->inflation_keys,
+                                                         sizeof(issuance_amount)) != WALLY_OK)
+                return WALLY_EINVAL;
+            issuance_amount_commitment = &issuance_amount_item;
+        }
+        if (src->inflation_keys && (unblinded || !inflation_keys_commitment)) {
+            if (wally_tx_confidential_value_from_satoshi(src->inflation_keys,
                                                          inflation_keys,
                                                          sizeof(inflation_keys)) != WALLY_OK)
                 return WALLY_EINVAL;
-            issuance_amount_commitment = &issuance_amount_item;
             inflation_keys_commitment = &inflation_keys_item;
         }
 
@@ -5573,7 +5605,8 @@ static bool finalize_p2tr(struct wally_psbt_input *input)
     sig = wally_map_get_integer(&input->psbt_fields, PSBT_IN_TAP_KEY_SIG);
 
     /* TODO support tapleaf spends input->taproot_leaf_signatures */
-    if (!sig ||
+    if (!sig || !sig->value || !sig->value_len ||
+        !taproot_sighash_matches(input->sighash, sig->value, sig->value_len) ||
         wally_witness_p2tr_from_sig(sig->value, sig->value_len,
                                     &input->final_witness) != WALLY_OK)
         return false;

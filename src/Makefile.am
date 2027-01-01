@@ -138,11 +138,13 @@ libwallycore_la_SOURCES = \
     hmac.c \
     internal.c \
     map.c \
+    miniscript_decode.c \
     mnemonic.c \
     pbkdf2.c \
     psbt.c \
     pullpush.c \
     script.c \
+    script_iter.c \
     scrypt.c \
     sign.c \
     symmetric.c \
@@ -179,11 +181,11 @@ libwallycore_la_INCLUDES = \
 
 if SHARED_BUILD_ENABLED
 # Increment at every ABI change (whether breaking or non-breaking)
-LT_VER_CURRENT = 11
+LT_VER_CURRENT = 12
 # Increment at every release, but reset to 0 at every ABI change
 LT_VER_REVISION = 0
 # Increment at every ABI change, but reset to 0 if breaking
-LT_VER_AGE = 1
+LT_VER_AGE = 0
 # The library filename will be "libwallycore.so.$((current-age)).$((age)).$((revision))",
 # and the soname will be "libwallycore.so.$((current-age))".
 # Do NOT try to make the library version-info follow the project release version number!
@@ -246,6 +248,12 @@ test_script_SOURCES = ctest/test_script.c
 test_script_CFLAGS = $(TESTS_CFLAGS)
 test_script_LDADD = $(lib_LTLIBRARIES) @CTEST_EXTRA_STATIC@
 
+TESTS += test_script_iter
+noinst_PROGRAMS += test_script_iter
+test_script_iter_SOURCES = ctest/test_script_iter.c script_iter.c
+test_script_iter_CFLAGS = $(TESTS_CFLAGS)
+test_script_iter_LDADD = $(lib_LTLIBRARIES) @CTEST_EXTRA_STATIC@
+
 TESTS += test_tx
 noinst_PROGRAMS += test_tx
 test_tx_SOURCES = ctest/test_tx.c
@@ -257,6 +265,15 @@ noinst_PROGRAMS += test_descriptor
 test_descriptor_SOURCES = ctest/test_descriptor.c
 test_descriptor_CFLAGS = $(TESTS_CFLAGS)
 test_descriptor_LDADD = $(lib_LTLIBRARIES) @CTEST_EXTRA_STATIC@
+
+# uses internal symbols: requires --enable-export-all.
+if EXPORT_ALL
+TESTS += test_miniscript_decode
+noinst_PROGRAMS += test_miniscript_decode
+test_miniscript_decode_SOURCES = ctest/test_miniscript_decode.c miniscript_decode.c script_iter.c
+test_miniscript_decode_CFLAGS = $(TESTS_CFLAGS)
+test_miniscript_decode_LDADD = $(lib_LTLIBRARIES) @CTEST_EXTRA_STATIC@
+endif
 
 if BUILD_ELEMENTS
 TESTS += test_elements_tx
